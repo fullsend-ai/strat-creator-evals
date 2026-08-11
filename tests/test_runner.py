@@ -156,8 +156,23 @@ class TestBuildSummaryPrompt:
         internal RFE with a real strategy written against it."""
         prompt = _build_summary_prompt("strat-creator-eval", "test-run")
         assert "public GitHub repository" in prompt
-        assert "ONLY case identifiers" in prompt
+        assert "Report ONLY numeric scores" in prompt
         assert "Do NOT quote or paraphrase" in prompt
+
+    def test_asks_for_the_bare_key_without_the_title_slug(self):
+        """A case identifier is rfe_key + a slug of the RFE title, so the
+        identifier itself is confidential. anonymize.py enforces this; the
+        prompt keeps the slug from reaching the host in the first place."""
+        prompt = _build_summary_prompt("strat-creator-eval", "test-run")
+        assert "bare ticket key" in prompt
+        assert "REMOVED" in prompt
+        assert "Never write a case's title" in prompt
+
+    def test_tells_the_model_not_to_invent_labels(self):
+        """A later step maps keys to pseudonyms; a made-up label would not map
+        and would be redacted instead."""
+        prompt = _build_summary_prompt("strat-creator-eval", "test-run")
+        assert "do not invent your" in prompt
 
     def test_asks_for_the_four_rubric_dimensions(self):
         prompt = _build_summary_prompt("strat-creator-eval", "test-run")

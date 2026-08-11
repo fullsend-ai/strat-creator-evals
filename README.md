@@ -30,7 +30,14 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 
 ## Confidentiality
 
-`opendatahub-io/strat-creator` is **public** and the eval cases are **internal**. The PR comment is therefore restricted by prompt to case identifiers, numeric scores, judge verdicts and run metrics — no strategy prose, RFE text, judge rationale, or names (see `runner._build_summary_prompt`). Full artifacts stay in this project's job artifacts; keep this project private.
+`opendatahub-io/strat-creator` is **public** and the eval cases are **internal**. The PR comment carries numeric scores, judge verdicts and run metrics — no strategy prose, RFE text, judge rationale, or names.
+
+**Cases are pseudonymized.** A case identifier is not just a ticket key: `build_dataset.py` forms it as `rfe_key` + a slug of the RFE title, so publishing one leaks the title, and the set of them leaks the composition of the dataset. Two layers handle this:
+
+1. `runner._build_summary_prompt` asks for the bare ticket key with the slug removed, so a title never reaches the host.
+2. `anonymize.py` replaces every identifier with `case-NN` in `github.py`, after the summary is read and before anything is posted. Anything key-shaped that is not in the dataset is redacted outright. This is the enforcement boundary — the prompt is written into a sandbox running PR-controlled skills, so it cannot be the last word.
+
+The pseudonym → case mapping is written to `workspace/eval-results/case-map.md`, which is in this project's job artifacts and never posted. Numbering comes from the sorted dataset, so runs stay comparable. Full artifacts stay in this project's job artifacts; keep this project private.
 
 ## Security considerations
 
@@ -56,7 +63,7 @@ Even with sandbox protections, evaluating a PR means executing attacker-controll
 
 - **GCP access token scope** — The sandbox receives a short-lived (1-hour) GCP access token for Vertex AI inference. If exfiltrated, it could be used for inference on the same GCP project until it expires.
 
-- **PR comment as output channel** — Eval results are posted back to a public PR. The confidentiality constraint in the summary prompt is a guardrail, not an enforcement boundary.
+- **PR comment as output channel** — Eval results are posted back to a public PR. The confidentiality constraint in the summary prompt is a guardrail, not an enforcement boundary; `anonymize.py` is the boundary, and it only covers case identifiers. Prose the model was told not to write is still prose it *can* write.
 
 ### Current mitigations
 
@@ -66,6 +73,7 @@ Even with sandbox protections, evaluating a PR means executing attacker-controll
 - GCP access token is short-lived (1-hour TTL) and scoped to a single project
 - OpenShell provides filesystem and process isolation
 - The summary prompt forbids reproducing case content in the public PR comment
+- Case identifiers are replaced with pseudonyms host-side before the comment is posted, so a leaked identifier does not carry the RFE title with it
 
 ### Recommendations
 

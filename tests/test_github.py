@@ -253,3 +253,118 @@ class TestMain:
         # it completed — without leaking an internal GitLab URL to a public PR.
         assert "The eval failed (exit 1) without producing a summary." in body
         assert "gitlab" not in body.lower()
+
+
+@patch("strat_creator_eval.github.post_comment")
+@patch("strat_creator_eval.github.delete_previous_comments")
+@patch("strat_creator_eval.github.get_installation_token", return_value="inst-token")
+@patch("strat_creator_eval.github.create_jwt", return_value="fake-jwt")
+class TestPseudonymization:
+    """The scrub has to happen on the way out of `main`, not somewhere upstream.
+
+    `runner._build_summary_prompt` asks the model for bare keys, but that prompt
+    is executed inside the sandbox by a model running PR-controlled skills. These
+    tests pin the host-side boundary: whatever the summary says, the posted body
+    carries no internal identifier.
+    """
+
+    CASES = (
+        "RHAIRFE-1056-enable-tenant-scoped-quotas",
+        "RHAIRFE-2675-retire-legacy-scheduler-shim",
+    )
+
+    def _setup(self, tmp_path, monkeypatch, summary, cases=CASES):
+        pem_dir = tmp_path / ".secure_files"
+        pem_dir.mkdir()
+        (pem_dir / "red-hat-ai-first.private-key.pem").write_text("fake-pem")
+
+        results_file = tmp_path / "workspace" / "eval-results" / "summary.md"
+        results_file.parent.mkdir(parents=True)
+        results_file.write_text(summary)
+
+        for case in cases:
+            (tmp_path / "workspace" / "eval" / "dataset" / "cases" / case).mkdir(parents=True)
+
+        monkeypatch.setenv("GITHUB_PR_NUMBER", "42")
+        monkeypatch.setenv("GITHUB_REPO", "owner/repo")
+        monkeypatch.setenv("GITHUB_APP_ID", "12345")
+        monkeypatch.setenv("GITHUB_SHA", "abc123")
+        monkeypatch.setenv("CI_PROJECT_DIR", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+
+    def test_posted_body_carries_no_internal_identifier(
+        self, mock_jwt, mock_inst_token, mock_delete, mock_post, tmp_path, monkeypatch
+    ):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            "| Case | Total |\n| RHAIRFE-1056 | 7/8 |\n| RHAIRFE-2675 | 6/8 |\n",
+        )
+        assert main() == 0
+
+        body = mock_post.call_args.args[3]
+        assert "RHAIRFE" not in body
+        assert "| case-01 | 7/8 |" in body
+        assert "| case-02 | 6/8 |" in body
+
+    def test_strips_a_title_slug_the_model_left_in(
+        self, mock_jwt, mock_inst_token, mock_delete, mock_post, tmp_path, monkeypatch
+    ):
+        """The slug is the actual leak — it is the RFE title, not just its key."""
+        self._setup(tmp_path, monkeypatch, "Worst case: RHAIRFE-2675-retire-legacy-scheduler-shim")
+        assert main() == 0
+
+        body = mock_post.call_args.args[3]
+        assert "scheduler" not in body
+        assert "Worst case: case-02" in body
+
+    def test_writes_the_mapping_to_the_artifacts_but_never_posts_it(
+        self, mock_jwt, mock_inst_token, mock_delete, mock_post, tmp_path, monkeypatch
+    ):
+        """The pseudonyms are only usable to a maintainer because this file
+        exists — in the private job artifacts, not in the comment."""
+        self._setup(tmp_path, monkeypatch, "| RHAIRFE-1056 | 7/8 |")
+        assert main() == 0
+
+        mapping = (tmp_path / "workspace" / "eval-results" / "case-map.md").read_text()
+        assert "| case-01 | RHAIRFE-1056-enable-tenant-scoped-quotas |" in mapping
+        assert "case-map" not in mock_post.call_args.args[3]
+
+    def test_redacts_when_the_dataset_is_missing(
+        self, mock_jwt, mock_inst_token, mock_delete, mock_post, tmp_path, monkeypatch, capsys
+    ):
+        """No dataset means no mapping. Fail closed and say why in the log —
+        an unmappable key is a leak, not a formatting problem."""
+        self._setup(tmp_path, monkeypatch, "| RHAIRFE-1056 | 7/8 |", cases=())
+        assert main() == 0
+
+        assert "RHAIRFE" not in mock_post.call_args.args[3]
+        assert "identifiers will be redacted" in capsys.readouterr().out
+
+    def test_reports_an_identifier_that_is_not_in_the_dataset(
+        self, mock_jwt, mock_inst_token, mock_delete, mock_post, tmp_path, monkeypatch, capsys
+    ):
+        self._setup(tmp_path, monkeypatch, "| RHAIRFE-9999 | 7/8 |")
+        assert main() == 0
+
+        assert "RHAIRFE" not in mock_post.call_args.args[3]
+        assert "redacted 1 case identifier" in capsys.readouterr().err
+
+    def test_leaves_the_fallback_comment_intact(
+        self, mock_jwt, mock_inst_token, mock_delete, mock_post, tmp_path, monkeypatch
+    ):
+        """The fallback names no case, so the scrub must be a no-op on it."""
+        pem_dir = tmp_path / ".secure_files"
+        pem_dir.mkdir()
+        (pem_dir / "red-hat-ai-first.private-key.pem").write_text("fake-pem")
+        (tmp_path / "workspace" / "eval" / "dataset" / "cases" / self.CASES[0]).mkdir(parents=True)
+
+        monkeypatch.setenv("GITHUB_PR_NUMBER", "42")
+        monkeypatch.setenv("GITHUB_REPO", "owner/repo")
+        monkeypatch.setenv("GITHUB_APP_ID", "12345")
+        monkeypatch.setenv("CI_PROJECT_DIR", str(tmp_path))
+        monkeypatch.delenv("EVAL_EXIT_CODE", raising=False)
+        monkeypatch.chdir(tmp_path)
+
+        assert main() == 0
+        assert "completed but produced no summary" in mock_post.call_args.args[3]

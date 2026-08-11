@@ -23,7 +23,11 @@ from pathlib import Path
 import jwt
 import requests
 
+from strat_creator_eval.anonymize import anonymize, build_case_map, render_case_map
+
 RESULTS_FILE = "workspace/eval-results/summary.md"
+DATASET_DIR = "workspace/eval/dataset/cases"
+CASE_MAP_FILE = "workspace/eval-results/case-map.md"
 COMMENT_MARKER = "<!-- strat-creator-eval"
 API_BASE = "https://api.github.com"
 
@@ -166,6 +170,28 @@ def main() -> int:
     else:
         print(f"WARNING: {RESULTS_FILE} not found. Posting fallback comment.")
         comment_body = fallback_comment()
+
+    # Pseudonymize before the body goes anywhere near a public repo. This is an
+    # enforcement step, not a formatting one: the summary is written inside the
+    # sandbox by a model running PR-controlled skills, so the prompt's
+    # confidentiality rules cannot be the last word on what gets published.
+    case_map = build_case_map(DATASET_DIR)
+    if not case_map:
+        # Every identifier then falls through to the catch-all and is redacted.
+        # Worse output, but never a leak — and the reason is in the log.
+        print(f"WARNING: no cases found under {DATASET_DIR} — identifiers will be redacted.")
+    else:
+        Path(CASE_MAP_FILE).parent.mkdir(parents=True, exist_ok=True)
+        Path(CASE_MAP_FILE).write_text(render_case_map(case_map))
+        print(f"Wrote pseudonym mapping for {len(case_map) // 2} cases to {CASE_MAP_FILE}.")
+
+    comment_body, unmapped = anonymize(comment_body, case_map)
+    if unmapped:
+        print(
+            f"WARNING: redacted {unmapped} case identifier(s) absent from the dataset. "
+            "The summary named cases that were not built for this run.",
+            file=sys.stderr,
+        )
 
     sha = os.environ.get("GITHUB_SHA", "unknown")
     full_body = f"{COMMENT_MARKER} sha:{sha} -->\n{comment_body}"

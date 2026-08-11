@@ -69,8 +69,9 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
 4. **Quick mode is one case, not two,** and does not lower effort. A strat case is
    already two opus steps plus a `samples: 3` agent judge, and reducing effort would
    change what the quality judges are measuring.
-5. **The summary is confidentiality-constrained.** The target repo is public and the
-   cases are internal — see below.
+5. **The summary is confidentiality-constrained and cases are pseudonymized.** The
+   target repo is public and the cases are real internal RFEs, so even a case
+   identifier cannot be published as-is — see below.
 6. **The job does not re-raise the eval's exit code.** It is recorded, logged and
    reported in the PR comment; the job stays green.
 7. **No `generate-jira-cases`.** There is no real-Jira mode here.
@@ -80,9 +81,18 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
 `opendatahub-io/strat-creator` is a **public** repository. The eval dataset is real
 internal RFE and strategy content. Therefore:
 
-- `runner._build_summary_prompt` restricts the PR comment to case identifiers, numeric
-  scores, judge verdicts and run metrics. Do not relax that constraint, and do not add
-  strategy excerpts, judge rationale or reviewer prose to the summary format.
+- `runner._build_summary_prompt` restricts the PR comment to numeric scores, judge
+  verdicts and run metrics. Do not relax that constraint, and do not add strategy
+  excerpts, judge rationale or reviewer prose to the summary format.
+- **Case identifiers are themselves confidential.** `build_dataset.py` forms a case ID
+  as `rfe_key` + `slugify(title)`, so it carries the RFE title. Two layers:
+  the prompt asks for the bare key with the slug removed, and `anonymize.py` maps every
+  identifier to `case-NN` in `github.py` before the comment is posted, redacting
+  anything key-shaped it cannot map. The prompt is a guardrail generated inside a
+  sandbox running PR-controlled skills; `anonymize.py` is the boundary — keep it
+  host-side and keep it last. The mapping goes to `workspace/eval-results/case-map.md`
+  (job artifacts, never posted). Pseudonym numbering comes from the sorted dataset, not
+  from the summary, so a subset run labels cases the same way a full run does.
 - Full run artifacts stay in this project's GitLab job artifacts. Keep this project
   private.
 - `print_config` redacts userinfo from `STRAT_DATA_REPO` — GitLab cannot mask a value
@@ -123,6 +133,9 @@ src/strat_creator_eval/
                   runs all 6 eval steps, downloads artifacts, returns exit code.
   github.py     — Posts eval results to a GitHub PR comment. Uses GitHub App
                   auth; runs OUTSIDE OpenShell. Entry point: post-github-results.
+  anonymize.py  — Replaces case identifiers with case-NN pseudonyms. Called by
+                  github.py immediately before posting; the last thing between
+                  an internal RFE key and a public comment.
   print_config.py — Echoes every variable that shapes the run to the job log,
                   called first thing in cli.main() (before the workdir check).
 
@@ -132,7 +145,9 @@ ci/
 tests/
   test_cli.py    — CLI: quick-case discovery, env normalization, workdir validation.
   test_runner.py — Runner: eval-name resolution, thresholds, summary prompt, env.
-  test_github.py — GitHub PR posting (JWT, token exchange, comment lifecycle).
+  test_github.py — GitHub PR posting (JWT, token exchange, comment lifecycle,
+                   pseudonymization of the posted body).
+  test_anonymize.py — Case-ID mapping, redaction of unmapped keys, mapping file.
 ```
 
 ## Required CI/CD Variables

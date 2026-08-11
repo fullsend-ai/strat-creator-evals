@@ -312,9 +312,10 @@ strat-creator-eval:
     - aipcc-small-x86_64
   # Run artifacts contain the generated strategies, i.e. internal content. They
   # stay on this internal GitLab project and are never what gets posted to the
-  # public GitHub PR — that comment is scores and case IDs only (see the
-  # confidentiality constraint in runner._build_summary_prompt). Keep this
-  # project's visibility private.
+  # public GitHub PR — that comment is scores against case-NN pseudonyms (see
+  # anonymize.py). eval-results/case-map.md is what maps those pseudonyms back
+  # to real cases, and it is here for the same reason: keep this project's
+  # visibility private.
   artifacts:
     when: always
     paths:

@@ -254,16 +254,26 @@ def _build_summary_prompt(
             "above, and say in the conclusion that the verdict was derived here.\n"
         )
 
-    # This file is posted verbatim as a comment on a PUBLIC GitHub repo, and
-    # unlike rfe-creator's synthetic dataset every case here is a real internal
-    # RFE with a real strategy written against it. Scores and Jira keys are
-    # fine (the keys are already public); strategy prose and RFE text are not.
+    # This file is posted as a comment on a PUBLIC GitHub repo, and unlike
+    # rfe-creator's synthetic dataset every case here is a real internal RFE
+    # with a real strategy written against it. Note that a case identifier is
+    # NOT safe to publish: build_dataset.py forms it as rfe_key + a slug of the
+    # RFE title, so it carries the title with it.
+    #
+    # This block asks for the bare ticket key so the anonymize module can map
+    # it to a pseudonym, and so a slug never reaches the host in the first
+    # place. It is the inner of two layers — anonymize.py is what enforces it.
     confidentiality_block = (
         "The summary is posted as a comment on a public GitHub repository, and\n"
-        "the cases are real internal RFEs. Report ONLY case identifiers, numeric\n"
-        "scores, judge verdicts and run metrics. Do NOT quote or paraphrase any\n"
-        "strategy content, RFE description, judge rationale or reviewer prose\n"
-        "from the artifacts, and do not name customers, partners or individuals.\n"
+        "the cases are real internal RFEs. Report ONLY numeric scores, judge\n"
+        "verdicts, run metrics, and — to identify a case — its bare ticket key\n"
+        "(for example RHAIRFE-1234) with the title slug that follows it in the\n"
+        "case directory name REMOVED. Never write a case's title, in the case\n"
+        "column or anywhere else. Do NOT quote or paraphrase any strategy\n"
+        "content, RFE description, judge rationale or reviewer prose from the\n"
+        "artifacts, and do not name customers, partners or individuals.\n"
+        "A later step replaces each key with a pseudonym, so do not invent your\n"
+        "own labels — use the keys as they appear in the artifacts.\n"
     )
 
     return (
@@ -289,8 +299,9 @@ def _build_summary_prompt(
         f"2. Overall result: the PASS or FAIL stated above\n"
         f"3. Judge Results table: Judge | Type | Result | Threshold | Status\n"
         f"4. Execution Metrics table: cases, duration, cost, turns, cache hit rate\n"
-        f"5. Per-Case Scores table: case ID and the four rubric dimensions\n"
-        f"   (feasibility, testability, scope, architecture) plus pipeline_total\n"
+        f"5. Per-Case Scores table: the case's bare ticket key (no title slug)\n"
+        f"   and the four rubric dimensions (feasibility, testability, scope,\n"
+        f"   architecture) plus pipeline_total\n"
         f"6. Brief conclusion (2-3 sentences)\n"
         f"\n"
         f"For the Execution Metrics table, copy cache hit rate and any other cost\n"
