@@ -81,10 +81,12 @@ python-tests:
 #                                        project for CI_JOB_TOKEN.
 strat-creator-eval:
   stage: eval
-  # Longer than rfe-creator's 2h30m: a strat case is two opus steps (review forks
-  # a scorer plus four prose reviewers) on top of a grounded agent judge at
-  # samples: 3, over ~24 cases. QUICK_MODE runs one case and finishes in minutes.
-  timeout: 6h
+  # Matches rfe-creator. Note that a strat case is much heavier — two opus steps
+  # (review forks a scorer plus four prose reviewers) on top of a grounded agent
+  # judge at samples: 3 — and the first real run measured ~15.6 min for a single
+  # case, so this budget covers roughly 9 of the ~24 cases. Use QUICK_MODE for
+  # smoke runs; raise this before attempting a full sweep.
+  timeout: 2h30m
   image: quay.io/aipcc/agentic-ci/openshell:latest
   rules:
     - if: $CI_PIPELINE_SOURCE == "trigger"
