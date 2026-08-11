@@ -22,7 +22,7 @@ Because it is a multi-step eval there is no top-level `skill:`, so the harness f
 
 Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored in strat-creator** — it is materialized from real internal RFE→strategy→review triples. Every run therefore builds it:
 
-- `before_script` clones `STRAT_DATA_REPO` (auth via `STRAT_DATA_TOKEN`, sent as an `Authorization` header so it cannot leak through a git error message) into a `umask 077` temp dir
+- `before_script` clones `STRAT_DATA_REPO` into a `umask 077` temp dir, authenticating with `CI_JOB_TOKEN` and falling back to `STRAT_DATA_TOKEN`. The credential is sent as an `Authorization` header rather than embedded in the URL, so it cannot leak through a git error message that echoes the remote
 - runs `eval/scripts/build_dataset.py --data-repo <dir>/<STRAT_DATA_SUBDIR>`
 - deletes the checkout immediately — only the built cases are mounted into the sandbox, and the credential never enters it
 
@@ -83,8 +83,19 @@ Set these in GitLab (Settings → CI/CD → Variables):
 | `AIPCC_CICD_GCP_PROJECT_ID` | Variable | GCP project ID |
 | `GITHUB_APP_ID` | Variable (masked) | GitHub App ID for posting PR comments |
 | `red-hat-ai-first.private-key.pem` | Secure File | GitHub App PEM key (Settings → CI/CD → Secure Files) |
-| `STRAT_DATA_REPO` | Variable | `strat-pipeline-data` clone URL — no credentials in the URL |
-| `STRAT_DATA_TOKEN` | Variable (masked) | Read token for that repo; host-side only |
+
+Optional:
+
+| Variable | Type | Description |
+|---|---|---|
+| `STRAT_DATA_REPO` | Variable | Override the data repo; defaults to the prod `strat-pipeline-data`. No credentials in the URL |
+| `STRAT_DATA_TOKEN` | Variable (masked) | Fallback read token for it; host-side only |
+
+### Access to strat-pipeline-data
+
+The dataset clone authenticates with `CI_JOB_TOKEN`, which works because `strat-pipeline-data` lists this project in its inbound allowlist (its Settings → CI/CD → Job token permissions). That is preferable to a stored token — it lives only as long as the job and rotates itself — but it is a setting on the *other* project, so it can be removed without any change here. If it is, the clone 403s and `STRAT_DATA_TOKEN` takes over; set one if you want that safety net. Note the two use different basic-auth usernames (`gitlab-ci-token` vs `oauth2`).
+
+The job token also carries the permissions of whoever started the pipeline. Runs arrive through the GitHub Actions trigger, so that trigger token's owner needs at least Reporter on `strat-pipeline-data`.
 
 ## GitHub trigger setup (strat-creator side)
 

@@ -58,8 +58,11 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
    scoring silently reads an empty directory.
 2. **The dataset must be built.** `eval/dataset/cases/`, `eval/.assets/` and
    `eval/runs/` are all git-ignored in strat-creator. `before_script` clones
-   `STRAT_DATA_REPO` and runs `eval/scripts/build_dataset.py`, then deletes the
-   checkout. `eval/scripts/stage-assets.sh` runs host-side too.
+   `STRAT_DATA_REPO` (`redhat/rhel-ai/agentic-ci/strat-pipeline-data`) and runs
+   `eval/scripts/build_dataset.py`, then deletes the checkout.
+   `eval/scripts/stage-assets.sh` runs host-side too. The clone authenticates
+   with `CI_JOB_TOKEN` — strat-pipeline-data allowlists this project for it —
+   and falls back to `STRAT_DATA_TOKEN` if that allowlist entry goes away.
 3. **Config lives under `eval/`.** `EVAL_CONFIG` defaults to `eval/eval.yaml`, and
    `dataset.path` resolves against the **config's directory**, not the workdir — see
    `cli._discover_quick_cases`.
@@ -100,7 +103,8 @@ internal RFE and strategy content. Therefore:
 | `GIT_SSL_CAINFO` | `runner.env` | Git TLS inside the sandbox |
 | `GITHUB_APP_ID` | **NEVER** | GitHub App auth from outer CI only |
 | `red-hat-ai-first.private-key.pem` | **NEVER** | GitHub App PEM (Secure File), outer CI only |
-| `STRAT_DATA_TOKEN` | **NEVER** | Read only host-side, to build the dataset in `before_script` |
+| `CI_JOB_TOKEN` | **NEVER** | Clones the data repo host-side in `before_script` |
+| `STRAT_DATA_TOKEN` | **NEVER** | Fallback for the above; read only host-side |
 
 **Two env var paths into the sandbox:**
 - `_CI_ENV_VARS` in `runner.py` — sets vars on the parent sandbox process via
@@ -139,8 +143,12 @@ Set these in GitLab (Settings → CI/CD → Variables):
 - `AIPCC_CICD_GCP_PROJECT_ID` — GCP project ID for Vertex AI
 - `GITHUB_APP_ID` — GitHub App ID (masked CI/CD variable)
 - `red-hat-ai-first.private-key.pem` — GitHub App PEM key (Secure File)
-- `STRAT_DATA_REPO` — `strat-pipeline-data` clone URL (no credentials in the URL)
-- `STRAT_DATA_TOKEN` — read token for that repo (masked)
+
+Optional:
+
+- `STRAT_DATA_REPO` — override the data repo (defaults to prod `strat-pipeline-data`)
+- `STRAT_DATA_TOKEN` — fallback read token for it (masked), if the `CI_JOB_TOKEN`
+  allowlist entry on strat-pipeline-data is ever removed
 
 ## Commands
 

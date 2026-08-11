@@ -24,11 +24,11 @@ variables:
     description: "PR branch name (auto-fetched from PR number if blank)"
   # strat-creator git-ignores eval/dataset/cases — it is built from real internal
   # RFE/strategy triples — so unlike rfe-creator there is no shipped dataset and
-  # every run has to materialize one. Set STRAT_DATA_REPO as a project CI/CD
-  # variable; the form entry is here so a one-off run can point at a fork.
+  # every run has to materialize one. The default is the prod data repo; the form
+  # entry is here so a one-off run can point at a fork.
   STRAT_DATA_REPO:
-    value: ""
-    description: "strat-pipeline-data clone URL (no credentials — use STRAT_DATA_TOKEN)"
+    value: "https://gitlab.com/redhat/rhel-ai/agentic-ci/strat-pipeline-data.git"
+    description: "strat-pipeline-data clone URL (no credentials in the URL)"
   STRAT_DATA_SUBDIR:
     value: "RHAISTRAT"
     description: "Subdirectory of the data repo holding the prod triples"
@@ -70,8 +70,13 @@ python-tests:
 #   AIPCC_CICD_GCP_PROJECT_ID          — GCP project ID for Vertex AI
 #   GITHUB_APP_ID                      — GitHub App ID (CI/CD variable, masked)
 #   red-hat-ai-first.private-key.pem   — GitHub App PEM (Secure File)
-#   STRAT_DATA_REPO                    — strat-pipeline-data clone URL
-#   STRAT_DATA_TOKEN                   — read token for that repo (masked; host-side only)
+#
+# Optional:
+#   STRAT_DATA_REPO                    — override the data repo (defaults to prod)
+#   STRAT_DATA_TOKEN                   — fallback read token for it (masked;
+#                                        host-side only). Not needed while
+#                                        strat-pipeline-data allowlists this
+#                                        project for CI_JOB_TOKEN.
 strat-creator-eval:
   stage: eval
   # Longer than rfe-creator's 2h30m: a strat case is two opus steps (review forks
@@ -131,25 +136,55 @@ strat-creator-eval:
       fi
 
     # Build the eval dataset from the internal prod data repo. Host-side, like
-    # rfe-creator's Jira mode: STRAT_DATA_TOKEN never enters the sandbox, and the
+    # rfe-creator's Jira mode: the credential never enters the sandbox, and the
     # internal checkout is deleted as soon as the cases are materialized — only
     # the built dataset is mounted in.
     #
-    # The token goes in an Authorization header rather than in the clone URL, so
-    # it cannot surface in a git error message that echoes the remote.
+    # CI_JOB_TOKEN is preferred: it lives only as long as this job, rotates
+    # itself, and needs no stored secret. It works because strat-pipeline-data
+    # allowlists this project under Settings -> CI/CD -> Job token permissions.
+    # If that entry is ever removed the clone 403s, so STRAT_DATA_TOKEN remains
+    # as a fallback — note the username differs between the two (job tokens
+    # authenticate as gitlab-ci-token, PATs as oauth2).
+    #
+    # The credential goes in an Authorization header rather than in the clone
+    # URL, so it cannot surface in a git error message that echoes the remote.
+    # GitLab echoes this block's source text unexpanded, so the header itself
+    # is never printed — keep it out of any echo added later, because base64
+    # defeats variable masking.
     - |
       if [ -z "${STRAT_DATA_REPO}" ]; then
         echo "ERROR: STRAT_DATA_REPO is not set — the eval dataset is git-ignored" >&2
         echo "       in strat-creator and must be built from strat-pipeline-data." >&2
         exit 1
       fi
+
+      clone_data_repo() {
+        # $1 = basic-auth username, $2 = token, $3 = destination
+        if [ -z "$2" ]; then
+          return 1
+        fi
+        # Reset the destination: a half-finished first attempt would otherwise
+        # make the fallback fail with "path already exists and is not empty".
+        rm -rf "$3"
+        (umask 077 && mkdir -p "$3")
+        git -c "http.extraheader=Authorization: Basic $(printf '%s:%s' "$1" "$2" | base64 -w0)" \
+          clone --depth 1 "${STRAT_DATA_REPO}" "$3"
+      }
+
       DATA_DIR="$(umask 077 && mktemp -d)"
       echo "Cloning strat-pipeline-data..."
-      if [ -n "${STRAT_DATA_TOKEN}" ]; then
-        AUTH_HEADER="Authorization: Basic $(printf 'oauth2:%s' "${STRAT_DATA_TOKEN}" | base64 -w0)"
-        git -c "http.extraheader=${AUTH_HEADER}" clone --depth 1 "${STRAT_DATA_REPO}" "${DATA_DIR}"
+      if clone_data_repo gitlab-ci-token "${CI_JOB_TOKEN}" "${DATA_DIR}"; then
+        echo "  authenticated with CI_JOB_TOKEN"
+      elif clone_data_repo oauth2 "${STRAT_DATA_TOKEN}" "${DATA_DIR}"; then
+        echo "  authenticated with STRAT_DATA_TOKEN"
       else
-        git clone --depth 1 "${STRAT_DATA_REPO}" "${DATA_DIR}"
+        echo "ERROR: could not clone ${STRAT_DATA_REPO}." >&2
+        echo "       CI_JOB_TOKEN requires this project on the inbound allowlist" >&2
+        echo "       of strat-pipeline-data (Settings -> CI/CD -> Job token" >&2
+        echo "       permissions). Otherwise set STRAT_DATA_TOKEN." >&2
+        rm -rf "${DATA_DIR}"
+        exit 1
       fi
       python3 workspace/eval/scripts/build_dataset.py \
         --data-repo "${DATA_DIR}/${STRAT_DATA_SUBDIR}" \
