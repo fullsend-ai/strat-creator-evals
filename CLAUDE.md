@@ -123,6 +123,19 @@ internal RFE and strategy content. Therefore:
   Bypasses the eval harness `_SAFE_ENV_KEYS` filter so the `claude --print`
   subprocess gets auth, proxy, and TLS vars.
 
+The patch writes that env to **two** places, and both are required. `score.py`'s
+`_load_agent_judge` does not reuse the eval's runner — it builds the judge's
+runner from `agent.get("runner") or RunnerConfig()`, so a native `agent:` judge
+with no `agent.runner` block gets a default whose `env` is empty and falls back
+to `_SAFE_ENV_KEYS`, which has no Vertex token, no metadata host, no proxy and
+no CA bundle. The `before_script` therefore also writes the same dict to
+`judges[*].agent.runner.env` for every judge with an `agent:` mapping. LLM and
+check judges need nothing: they run in-process and already inherit `os.environ`.
+That asymmetry is what made the 2026-08-11 run look healthy — the three LLM
+judges scored while `architecture_score` errored out three samples for three,
+at zero turns and zero cost. `tests/test_ci_config_patch.py` runs the real
+embedded source and guards both paths.
+
 ## Repository Structure
 
 ```

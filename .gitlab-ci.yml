@@ -247,7 +247,7 @@ strat-creator-eval:
       config_path = f'workspace/{eval_config}'
       with open(config_path) as f:
           config = yaml.safe_load(f)
-      config.setdefault('runner', {})['env'] = {
+      runner_env = {
           'GCP_SA_ACCESS_TOKEN': '\$GCP_SA_ACCESS_TOKEN',
           'ANTHROPIC_VERTEX_PROJECT_ID': '\$ANTHROPIC_VERTEX_PROJECT_ID',
           'CLOUD_ML_REGION': '\$CLOUD_ML_REGION',
@@ -265,6 +265,23 @@ strat-creator-eval:
           'GIT_SSL_CAINFO': '\$NODE_EXTRA_CA_CERTS',
           'PYTHONPATH': '/sandbox/workspace/.python-packages',
       }
+      config.setdefault('runner', {})['env'] = runner_env
+      # A native agent judge spawns its own \`claude\` subprocess through a runner
+      # built from judges[].agent.runner — and score.py's _load_agent_judge
+      # replaces the eval's RunnerConfig wholesale with 'agent.get(\"runner\") or
+      # RunnerConfig()'. With no agent.runner block that default carries an empty
+      # env, so the judge falls back to the harness _SAFE_ENV_KEYS allowlist,
+      # which has ANTHROPIC_VERTEX_PROJECT_ID but no GCP_SA_ACCESS_TOKEN, no GCE
+      # metadata vars, no proxy and no CA bundle. On 2026-08-11 the architecture
+      # judge failed that way three samples out of three, instantly and silently:
+      # is_error with 0 turns, 0 tokens and \$0 cost. The LLM judges survived only
+      # because they call the SDK in-process and inherit os.environ. Give every
+      # agent judge its own copy of the same env.
+      for judge in config.get('judges') or []:
+          agent = judge.get('agent')
+          if isinstance(agent, dict):
+              agent.setdefault('runner', {})['env'] = dict(runner_env)
+              print('Agent judge {}: runner.env injected'.format(judge.get('name')))
       steps = (config.get('execution') or {}).get('steps') or []
       print('Eval config: {} (steps: {})'.format(
           eval_config, ' -> '.join(str(s.get('id')) for s in steps) or 'none'))
