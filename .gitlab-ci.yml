@@ -10,9 +10,23 @@ variables:
   EVAL_CONFIG:
     value: "eval/eval.yaml"
     description: "Eval config file inside the strat-creator checkout"
+  # Sets every model role — skill, subagent and judge — because the thing this
+  # actually controls is which models the CI Vertex project can reach, and that
+  # is not a per-role property. eval.yaml pins the judge separately (a habit
+  # from model-compare, where the grader is held fixed while the candidate
+  # varies); here the code under test varies and the model does not, so a pin
+  # the pipeline cannot reach is just a broken run.
+  #
+  # Defaulted rather than left blank because eval.yaml's judge pin
+  # (claude-opus-4-8) 404s on this Vertex project — on 2026-08-11 that scored
+  # all four rubric dimensions n/a. Blanking this falls back to those pins and
+  # reproduces that. Drop the default once the project can reach the pinned
+  # judge, so eval.yaml goes back to being the single source of truth.
   MODEL:
-    value: ""
-    description: "Model override — leave blank for default (claude-opus-4-6)"
+    value: "claude-opus-4-6"
+    description: >-
+      Model for every role (skill, subagent, judge). Blank falls back to
+      eval.yaml's pins, whose judge (claude-opus-4-8) 404s on this project.
   GITHUB_PR_NUMBER:
     value: ""
     description: "PR number from opendatahub-io/strat-creator to evaluate (required)"
@@ -254,6 +268,25 @@ strat-creator-eval:
       steps = (config.get('execution') or {}).get('steps') or []
       print('Eval config: {} (steps: {})'.format(
           eval_config, ' -> '.join(str(s.get('id')) for s in steps) or 'none'))
+      # MODEL reaches execute.py as --model, but that covers models.skill only:
+      # execute.py resolves the subagent as '--subagent-model > models.subagent >
+      # skill model', and score.py resolves the judge as 'per-judge model >
+      # models.judge > \$EVAL_JUDGE_MODEL' with no --model in the chain at all.
+      # Both fall back to eval.yaml, which pins them. So a MODEL that only moved
+      # the skill would leave two roles on models the project may not have —
+      # patch the config, which is the one place all three roles read from.
+      model = os.environ.get('MODEL', '').strip()
+      if model:
+          models = config.setdefault('models', {})
+          for role in ('skill', 'subagent', 'judge'):
+              was = models.get(role)
+              models[role] = model
+              if was and was != model:
+                  print('models.{}: {} -> {}'.format(role, was, model))
+          # The judge grading output from its own model is weaker evidence than
+          # an independent grader. Acceptable when the alternative is a judge
+          # that 404s, but it should never be a surprise in the report.
+          print('Model: {} (all roles — judge is not independent this run)'.format(model))
       if os.environ.get('QUICK_MODE') == 'true':
           # Per-step, and a case runs two of them. Left generous rather than
           # tight: a review that hits the cap mid-scoring truncates and fails

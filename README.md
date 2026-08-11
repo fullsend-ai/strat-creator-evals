@@ -98,6 +98,19 @@ Optional:
 |---|---|---|
 | `STRAT_DATA_REPO` | Variable | Override the data repo; defaults to the prod `strat-pipeline-data`. No credentials in the URL |
 | `STRAT_DATA_TOKEN` | Variable (masked) | Fallback read token for it; host-side only |
+| `MODEL` | Run-pipeline form | Model for every role. Defaults to `claude-opus-4-6`; blank falls back to `eval.yaml`'s pins |
+
+### MODEL sets every role
+
+`eval.yaml` pins three model roles — `skill` (the pipeline under test), `subagent` (its scorer and four prose reviewers) and `judge` (the rubric graders). `MODEL` replaces all three.
+
+That is deliberate: what this variable really controls is **which models the CI Vertex project can reach**, and availability is not a per-role property. On 2026-08-11 the pinned `claude-opus-4-8` judge returned 404 and all four rubric dimensions scored `n/a` — a run that reads as a failing eval but is really no measurement at all.
+
+It therefore **defaults to `claude-opus-4-6`** rather than to blank, so the pipeline works out of the box. Blanking it in the form falls back to `eval.yaml`'s pins and reproduces the 404. Drop the default once this project can reach `claude-opus-4-8`, so `eval.yaml` goes back to being the single source of truth.
+
+Setting only the skill model would not be enough, because `--model` reaches only one of the three. `execute.py` resolves the subagent as `--subagent-model` → `models.subagent` → skill model, and `score.py` resolves the judge as per-judge `model:` → `models.judge` → `$EVAL_JUDGE_MODEL` — with no `--model` in the chain at all. Both fall back to `eval.yaml`, which pins them. So `before_script` patches the config, which is the one place all three roles read from. A per-judge `model:` in `eval.yaml` would still win over the patch; none is set today.
+
+The tradeoff: with `MODEL` set — which is now the default path — the judge grades output from its own model, weaker evidence than an independent grader. Worth it when the alternative is a judge that 404s, but the job log says `judge is not independent this run` so it never surprises you in the report.
 
 ### Access to strat-pipeline-data
 

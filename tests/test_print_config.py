@@ -11,6 +11,11 @@ class TestRenderConfig:
         for label in ("EVAL_CONFIG", "MODEL", "GITHUB_PR_NUMBER", "STRAT_DATA_REPO", "QUICK_MODE"):
             assert f"{label}:" in out
 
+    def test_says_when_the_models_came_from_the_config(self):
+        """A blank MODEL is the normal case — every role keeps eval.yaml's pin —
+        so it must not read as a missing value."""
+        assert "<from eval.yaml>" in render_config({})
+
     def test_uses_defaults_for_unset_values(self):
         out = render_config({})
         assert "EVAL_CONFIG:" in out

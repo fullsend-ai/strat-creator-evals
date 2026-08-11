@@ -27,7 +27,11 @@ _USERINFO_RE = re.compile(r"(?<=://)[^/@\s]+@")
 # variables block, so the log reads like the form the values were typed into.
 _FIELDS: tuple[tuple[str, str, str], ...] = (
     ("EVAL_CONFIG", "EVAL_CONFIG", "eval/eval.yaml"),
-    ("MODEL", "MODEL", "<default>"),
+    # A value replaces all three roles (skill, subagent, judge), so this one
+    # line says what the whole run ran on. CI defaults it to claude-opus-4-6;
+    # no literal default here, because "<from eval.yaml>" is then a real signal
+    # that someone blanked it and the 404-ing judge pin is back in play.
+    ("MODEL", "MODEL", "<from eval.yaml>"),
     ("GITHUB_PR_NUMBER", "GITHUB_PR_NUMBER", "<none>"),
     # No literal default here even though the form supplies one: a blank repo
     # makes before_script's PR lookup build a broken URL, so it is a gap to

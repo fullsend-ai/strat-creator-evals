@@ -624,9 +624,9 @@ def run_eval(
         # No --skill: execution.steps in the config drives the per-step targets.
         # execute.py forces its target to None in multi-step mode, so a --skill
         # here would be accepted and then silently ignored — worse than an
-        # error, because it reads as if it selected something. --model overrides
-        # models.skill only; models.subagent and models.judge stay pinned by the
-        # config, which is what keeps the judge held constant.
+        # error, because it reads as if it selected something. Note that --model
+        # reaches models.skill only — subagent and judge resolve from the config
+        # — so the CI before_script patches all three rather than relying on it.
         exec_result = _sandbox_exec(
             sandbox_workdir,
             f"python3 {scripts}/execute.py "

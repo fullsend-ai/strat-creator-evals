@@ -164,6 +164,22 @@ Optional:
 - `STRAT_DATA_REPO` — override the data repo (defaults to prod `strat-pipeline-data`)
 - `STRAT_DATA_TOKEN` — fallback read token for it (masked), if the `CI_JOB_TOKEN`
   allowlist entry on strat-pipeline-data is ever removed
+- `MODEL` — replaces **all three** model roles (`skill`, `subagent`, `judge`) via a
+  `before_script` patch of the checkout's eval.yaml. **Defaults to
+  `claude-opus-4-6`** in the CI variables block, not to blank: eval.yaml pins the
+  judge to `claude-opus-4-8`, which 404s on this Vertex project (2026-08-11 — all
+  four rubric dimensions scored `n/a`). Blanking it restores that failure. Remove
+  the default once the project can reach the pinned judge.
+  It is one variable because what it controls is which models the CI Vertex
+  project can reach, and that is not per-role. Patching the config rather than
+  passing flags is necessary, not stylistic: `--model` reaches `models.skill`
+  only, `execute.py` resolves the subagent as `--subagent-model >
+  models.subagent > skill model`, and `score.py` resolves the judge as
+  `per-judge model: > models.judge > $EVAL_JUDGE_MODEL` with no `--model` in the
+  chain — so the other two fall back to eval.yaml's pins. Do not add a second
+  model variable; the judge/skill split in eval.yaml is inherited from
+  model-compare, where the grader is held fixed while the candidate varies. Here
+  the code under test varies and the model does not.
 
 ## Commands
 
