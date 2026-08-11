@@ -1,0 +1,46 @@
+[build-system]
+requires = ["uv_build>=0.9.3,<1"]
+build-backend = "uv_build"
+
+[project]
+name = "strat-creator-eval"
+version = "0.1.0"
+description = "Eval harness runner for strat-creator GitHub PRs via GitLab CI and OpenShell"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+readme = "README.md"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "agentic-ci==0.2.25",
+    "pyyaml>=6.0",
+    "PyJWT[crypto]>=2.0",
+    "requests>=2.28",
+]
+
+[project.scripts]
+strat-creator-eval = "strat_creator_eval.cli:main"
+post-github-results = "strat_creator_eval.github:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "I", "UP", "B"]

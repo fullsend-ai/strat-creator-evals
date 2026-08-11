@@ -1,0 +1,286 @@
+stages:
+  - test
+  - eval
+
+variables:
+  GCP_SERVICE_ACCOUNT_KEY: $AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY
+  GCP_PROJECT_ID: $AIPCC_CICD_GCP_PROJECT_ID
+  # These variables are shown in the GitLab "Run Pipeline" UI form so eval can
+  # be kicked off manually by entering just the PR number.
+  EVAL_CONFIG:
+    value: "eval/eval.yaml"
+    description: "Eval config file inside the strat-creator checkout"
+  MODEL:
+    value: ""
+    description: "Model override — leave blank for default (claude-opus-4-6)"
+  GITHUB_PR_NUMBER:
+    value: ""
+    description: "PR number from opendatahub-io/strat-creator to evaluate (required)"
+  GITHUB_REPO:
+    value: "opendatahub-io/strat-creator"
+    description: "GitHub repository to evaluate (owner/name)"
+  GITHUB_HEAD_REF:
+    value: ""
+    description: "PR branch name (auto-fetched from PR number if blank)"
+  # strat-creator git-ignores eval/dataset/cases — it is built from real internal
+  # RFE/strategy triples — so unlike rfe-creator there is no shipped dataset and
+  # every run has to materialize one. Set STRAT_DATA_REPO as a project CI/CD
+  # variable; the form entry is here so a one-off run can point at a fork.
+  STRAT_DATA_REPO:
+    value: ""
+    description: "strat-pipeline-data clone URL (no credentials — use STRAT_DATA_TOKEN)"
+  STRAT_DATA_SUBDIR:
+    value: "RHAISTRAT"
+    description: "Subdirectory of the data repo holding the prod triples"
+  QUICK_MODE:
+    value: "false"
+    options:
+      - "false"
+      - "true"
+    description: "Run only the first case (smoke test)"
+
+python-tests:
+  stage: test
+  image: quay.io/aipcc/agentic-ci/podman:latest
+  script:
+    - uv run pytest tests/
+    - uv run ruff check src/ tests/
+    - uv run ruff format --check src/ tests/
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "trigger"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Evaluates a strat-creator GitHub PR using agent-eval-harness inside OpenShell.
+#
+# Triggered by GitHub Actions in opendatahub-io/strat-creator via pipeline trigger API.
+# After the eval pipeline, claude --print generates workspace/eval-results/summary.md
+# inside OpenShell, then post-github-results posts it to the GitHub PR.
+#
+# GitHub App credentials are intentionally withheld from OpenShell — only the
+# outer CI job may post back to GitHub. The strat-pipeline-data credential is
+# likewise host-side only: the dataset is built here, and only its output is
+# mounted into the sandbox.
+#
+# Required CI/CD Variables (Settings -> CI/CD -> Variables):
+#   AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY — GCP service account key (File variable)
+#   AIPCC_CICD_GCP_PROJECT_ID          — GCP project ID for Vertex AI
+#   GITHUB_APP_ID                      — GitHub App ID (CI/CD variable, masked)
+#   red-hat-ai-first.private-key.pem   — GitHub App PEM (Secure File)
+#   STRAT_DATA_REPO                    — strat-pipeline-data clone URL
+#   STRAT_DATA_TOKEN                   — read token for that repo (masked; host-side only)
+strat-creator-eval:
+  stage: eval
+  # Longer than rfe-creator's 2h30m: a strat case is two opus steps (review forks
+  # a scorer plus four prose reviewers) on top of a grounded agent judge at
+  # samples: 3, over ~24 cases. QUICK_MODE runs one case and finishes in minutes.
+  timeout: 6h
+  image: quay.io/aipcc/agentic-ci/openshell:latest
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "trigger"
+      when: always
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: always
+  before_script:
+    # Docker executor lacks user-namespace privileges for rootless podman.
+    - |
+      : > /etc/subuid
+      : > /etc/subgid
+      printf '[storage]\ndriver = "vfs"\n' > /etc/containers/storage.conf
+
+    # Install this package from the checkout, so a run always uses the runner
+    # code on the branch it was started from. There is deliberately no
+    # install-from-git fallback: the only two ways in (the GitHub Actions
+    # trigger and the "Run pipeline" form) both run inside this project, so a
+    # pinned ref could only ever disagree with the pipeline it belongs to.
+    - uv pip install --system .
+
+    # When triggered manually from the GitLab UI the user supplies only
+    # GITHUB_PR_NUMBER. Fetch the head SHA and branch name from the GitHub API
+    # so the rest of the job can proceed identically to a trigger-based run.
+    - |
+      if [ -n "${GITHUB_PR_NUMBER}" ] && [ -z "${GITHUB_SHA}" ]; then
+        echo "Manual run: fetching PR #${GITHUB_PR_NUMBER} details from github.com/${GITHUB_REPO}..."
+        PR_JSON=$(curl -sf \
+          -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/${GITHUB_REPO}/pulls/${GITHUB_PR_NUMBER}")
+        GITHUB_SHA=$(echo "${PR_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin)['head']['sha'])")
+        GITHUB_HEAD_REF=$(echo "${PR_JSON}" | python3 -c "import sys,json; print(json.load(sys.stdin)['head']['ref'])")
+        export GITHUB_SHA GITHUB_HEAD_REF
+        echo "  head: ${GITHUB_HEAD_REF} @ ${GITHUB_SHA}"
+      fi
+
+    # Clone the strat-creator repo at the target SHA or branch.
+    # Supports three modes:
+    #   1. PR trigger: GITHUB_SHA set → fetch exact commit
+    #   2. Branch run: GITHUB_HEAD_REF set (no SHA) → checkout branch tip
+    #   3. Default: clone main
+    - |
+      echo "Cloning ${GITHUB_REPO} @ ${GITHUB_SHA:-${GITHUB_HEAD_REF:-main}}..."
+      git clone --depth 1 \
+        "https://github.com/${GITHUB_REPO}.git" workspace
+      if [ -n "${GITHUB_SHA}" ]; then
+        git -C workspace fetch --depth 1 origin "${GITHUB_SHA}"
+        git -C workspace checkout FETCH_HEAD
+      elif [ -n "${GITHUB_HEAD_REF}" ]; then
+        git -C workspace fetch --depth 1 origin "${GITHUB_HEAD_REF}"
+        git -C workspace checkout FETCH_HEAD
+      fi
+
+    # Build the eval dataset from the internal prod data repo. Host-side, like
+    # rfe-creator's Jira mode: STRAT_DATA_TOKEN never enters the sandbox, and the
+    # internal checkout is deleted as soon as the cases are materialized — only
+    # the built dataset is mounted in.
+    #
+    # The token goes in an Authorization header rather than in the clone URL, so
+    # it cannot surface in a git error message that echoes the remote.
+    - |
+      if [ -z "${STRAT_DATA_REPO}" ]; then
+        echo "ERROR: STRAT_DATA_REPO is not set — the eval dataset is git-ignored" >&2
+        echo "       in strat-creator and must be built from strat-pipeline-data." >&2
+        exit 1
+      fi
+      DATA_DIR="$(umask 077 && mktemp -d)"
+      echo "Cloning strat-pipeline-data..."
+      if [ -n "${STRAT_DATA_TOKEN}" ]; then
+        AUTH_HEADER="Authorization: Basic $(printf 'oauth2:%s' "${STRAT_DATA_TOKEN}" | base64 -w0)"
+        git -c "http.extraheader=${AUTH_HEADER}" clone --depth 1 "${STRAT_DATA_REPO}" "${DATA_DIR}"
+      else
+        git clone --depth 1 "${STRAT_DATA_REPO}" "${DATA_DIR}"
+      fi
+      python3 workspace/eval/scripts/build_dataset.py \
+        --data-repo "${DATA_DIR}/${STRAT_DATA_SUBDIR}" \
+        --out workspace/eval/dataset/cases \
+        --force
+      rm -rf "${DATA_DIR}"
+      echo "Dataset cases: $(find workspace/eval/dataset/cases -mindepth 1 -maxdepth 1 -type d | wc -l)"
+
+    # Stage the read-only assets (assess-strat rubric + architecture-context)
+    # here rather than leaving it to the eval's before_all hook. The hook is
+    # idempotent and no-ops once .assets/ is populated, so staging on the host
+    # means the sandbox never has to reach github.com mid-run — and a clone
+    # failure surfaces in setup instead of halfway through case 1.
+    - (cd workspace && bash eval/scripts/stage-assets.sh)
+
+    # Install anthropic SDK into workspace so score.py can import it inside
+    # the sandbox. The workspace is mounted at /sandbox/workspace/ inside
+    # the sandbox, so PYTHONPATH must point there.
+    - uv pip install --target workspace/.python-packages "anthropic[vertex]"
+
+    # Clone agent-eval-harness into the workspace for direct script invocation.
+    # It must be recent enough to support execution.steps (PR #172) and the
+    # native agent: judge (PR #170) — both are on main, so a depth-1 clone of
+    # main has them. Pin this for a comparison series; harness changes can move
+    # step semantics and judge behaviour independently of the model under test.
+    - |
+      echo "Cloning opendatahub-io/agent-eval-harness..."
+      git clone --depth 1 \
+        "https://github.com/opendatahub-io/agent-eval-harness.git" workspace/.eval-harness
+
+    # strat-creator ships its own eval config — use it directly.
+    # Inject runner.env so the eval subprocess gets the env vars it needs.
+    # The eval harness filters subprocess env to _SAFE_ENV_KEYS only;
+    # runner.env bypasses that filter. Required groups:
+    #   - Vertex AI auth + GCE metadata server for ADC token refresh
+    #   - Proxy settings (sandbox routes all traffic through a proxy)
+    #   - TLS CA certs (sandbox proxy uses a custom CA)
+    - |
+      python3 -c "
+      import os, yaml
+      eval_config = os.environ.get('EVAL_CONFIG', 'eval/eval.yaml')
+      config_path = f'workspace/{eval_config}'
+      with open(config_path) as f:
+          config = yaml.safe_load(f)
+      config.setdefault('runner', {})['env'] = {
+          'GCP_SA_ACCESS_TOKEN': '\$GCP_SA_ACCESS_TOKEN',
+          'ANTHROPIC_VERTEX_PROJECT_ID': '\$ANTHROPIC_VERTEX_PROJECT_ID',
+          'CLOUD_ML_REGION': '\$CLOUD_ML_REGION',
+          'GCE_METADATA_HOST': '\$GCE_METADATA_HOST',
+          'GCE_METADATA_IP': '\$GCE_METADATA_IP',
+          'METADATA_SERVER_DETECTION': '\$METADATA_SERVER_DETECTION',
+          'HTTP_PROXY': '\$HTTP_PROXY',
+          'HTTPS_PROXY': '\$HTTPS_PROXY',
+          'NO_PROXY': '\$NO_PROXY',
+          'ALL_PROXY': '\$ALL_PROXY',
+          'NODE_EXTRA_CA_CERTS': '\$NODE_EXTRA_CA_CERTS',
+          'SSL_CERT_FILE': '\$SSL_CERT_FILE',
+          'DENO_CERT': '\$DENO_CERT',
+          'REQUESTS_CA_BUNDLE': '\$REQUESTS_CA_BUNDLE',
+          'GIT_SSL_CAINFO': '\$NODE_EXTRA_CA_CERTS',
+          'PYTHONPATH': '/sandbox/workspace/.python-packages',
+      }
+      steps = (config.get('execution') or {}).get('steps') or []
+      print('Eval config: {} (steps: {})'.format(
+          eval_config, ' -> '.join(str(s.get('id')) for s in steps) or 'none'))
+      if os.environ.get('QUICK_MODE') == 'true':
+          # Per-step, and a case runs two of them. Left generous rather than
+          # tight: a review that hits the cap mid-scoring truncates and fails
+          # the step, which reads as a broken PR rather than a cheap smoke test.
+          config.setdefault('execution', {})['timeout'] = 1800
+          config.setdefault('execution', {})['max_budget_usd'] = 10.0
+          print('Quick mode: per-step timeout=1800s, budget=\$10')
+      with open(config_path, 'w') as f:
+          yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+      "
+
+    # Create the output directory for results.
+    - mkdir -p workspace/eval-results
+
+  script:
+    - |
+      STRAT_EVAL_ARGS=(
+        --workdir workspace
+        --eval-config "${EVAL_CONFIG}"
+        --policy "${CI_PROJECT_DIR}/ci/network-policy.json"
+      )
+      if [ -n "${MODEL}" ]; then
+        STRAT_EVAL_ARGS+=(--model "${MODEL}")
+      fi
+      if [ "${QUICK_MODE}" = "true" ]; then
+        STRAT_EVAL_ARGS+=(--quick)
+      fi
+
+      # Record the exit code instead of letting it abort the script. The posting
+      # steps below are part of THIS job, so an aborting script skips them — and
+      # a setup failure that never tells the PR anything is the worst outcome.
+      set +e
+      strat-creator-eval "${STRAT_EVAL_ARGS[@]}"
+      echo $? > .eval-exit-code
+      set -e
+      echo "Eval exited $(cat .eval-exit-code)"
+
+    # Print eval summary to the job log so it's visible without a PR.
+    - |
+      if [ -f workspace/eval-results/summary.md ]; then
+        echo "--- Eval Summary ---"
+        cat workspace/eval-results/summary.md
+        echo "--------------------"
+      fi
+
+    # Post eval results to the GitHub PR from outside OpenShell (GitHub App auth).
+    # The PEM is stored as a GitLab Secure File (Settings → CI/CD → Secure Files).
+    # Runs whether or not the eval succeeded — a failed run still reports back,
+    # using the fallback comment when no summary was produced.
+    - curl --silent "https://gitlab.com/gitlab-org/incubation-engineering/mobile-devops/download-secure-files/-/raw/main/installer" | bash
+    - EVAL_EXIT_CODE="$(cat .eval-exit-code)" post-github-results
+
+    # The eval's own exit code is deliberately NOT re-raised here. It is reported
+    # in the log above and in the PR comment; the job itself stays green so a
+    # long eval that stumbled on one case does not read as broken CI.
+
+  tags:
+    - aipcc-small-x86_64
+  # Run artifacts contain the generated strategies, i.e. internal content. They
+  # stay on this internal GitLab project and are never what gets posted to the
+  # public GitHub PR — that comment is scores and case IDs only (see the
+  # confidentiality constraint in runner._build_summary_prompt). Keep this
+  # project's visibility private.
+  artifacts:
+    when: always
+    paths:
+      - workspace/eval-results/
+      - workspace/eval/runs/
+    expire_in: 30 days

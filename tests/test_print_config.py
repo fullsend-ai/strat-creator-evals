@@ -1,0 +1,48 @@
+"""Tests for the run-configuration block echoed at the top of every job."""
+
+from __future__ import annotations
+
+from strat_creator_eval.print_config import render_config
+
+
+class TestRenderConfig:
+    def test_lists_every_field(self):
+        out = render_config({})
+        for label in ("EVAL_CONFIG", "MODEL", "GITHUB_PR_NUMBER", "STRAT_DATA_REPO", "QUICK_MODE"):
+            assert f"{label}:" in out
+
+    def test_uses_defaults_for_unset_values(self):
+        out = render_config({})
+        assert "EVAL_CONFIG:" in out
+        assert "eval/eval.yaml" in out
+        assert "STRAT_DATA_SUBDIR" in out
+        assert "RHAISTRAT" in out
+
+    def test_treats_a_blank_form_value_as_unset(self):
+        """GitLab sends a declared-but-blank form variable as "", which is the
+        same thing to a reader as never having been set."""
+        assert "<unset>" in render_config({"STRAT_DATA_REPO": ""})
+
+    def test_echoes_a_supplied_value(self):
+        out = render_config({"GITHUB_PR_NUMBER": "42"})
+        assert "42" in out
+        assert "<none>" not in out.split("GITHUB_PR_NUMBER:")[1].splitlines()[0]
+
+    def test_redacts_a_token_pasted_into_the_repo_url(self):
+        """GitLab cannot mask a value containing "/", so a URL with embedded
+        credentials would otherwise print in full."""
+        out = render_config(
+            {"STRAT_DATA_REPO": "https://oauth2:glpat-secret@gitlab.com/x/strat-pipeline-data.git"}
+        )
+        assert "glpat-secret" not in out
+        assert "<redacted>@gitlab.com/x/strat-pipeline-data.git" in out
+
+    def test_leaves_a_clean_url_alone(self):
+        out = render_config({"STRAT_DATA_REPO": "https://gitlab.com/x/strat-pipeline-data.git"})
+        assert "https://gitlab.com/x/strat-pipeline-data.git" in out
+
+    def test_never_echoes_the_token_itself(self):
+        assert "glpat-secret" not in render_config({"STRAT_DATA_TOKEN": "glpat-secret"})
+
+    def test_never_echoes_github_app_credentials(self):
+        assert "12345" not in render_config({"GITHUB_APP_ID": "12345"})

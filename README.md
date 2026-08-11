@@ -1,0 +1,102 @@
+# strat-creator-eval
+
+GitLab CI project that evaluates [opendatahub-io/strat-creator](https://github.com/opendatahub-io/strat-creator) GitHub pull requests by running [agent-eval-harness](https://github.com/opendatahub-io/agent-eval-harness) inside OpenShell, then posting results back to the GitHub PR.
+
+Same shape as [rfe-creator-eval](https://gitlab.com/redhat/rhel-ai/agentic-ci/rfe-creator-eval), for the strategy pipeline instead of the RFE pipeline. All of the logic lives here; strat-creator itself carries nothing but the trigger workflow.
+
+## How it works
+
+1. A trigger in `opendatahub-io/strat-creator` (`.github/workflows/strat-creator-eval.yml`) fires this GitLab pipeline, passing the PR number and commit SHA
+2. The pipeline clones the PR branch, **builds the eval dataset** from the internal `strat-pipeline-data` repo, stages the read-only assets, runs the eval harness inside an OpenShell sandbox, and writes results to `workspace/eval-results/summary.md`
+3. The outer CI job posts the results as a GitHub PR comment using GitHub App auth — credentials never enter the sandbox
+
+Evals can also be triggered directly from the GitLab UI (CI/CD → Pipelines → Run Pipeline).
+
+## What the eval measures
+
+strat-creator's `eval/eval.yaml` reproduces the production strategy pipeline as a **two-step run** (`execution.steps`: `refine` → `review`, both `--dry-run`), one case per approved RFE, and scores the refined strategy against the assess-strat rubric — Feasibility / Testability / Scope / Architecture, 0–2 each. Architecture is a grounded **agent judge** that reads the real architecture-context docs. The judge model is held constant so candidates are comparable.
+
+Because it is a multi-step eval there is no top-level `skill:`, so the harness files runs under the config's `name` — `eval/runs/strat-creator-eval/<run-id>`. `runner._read_eval_name` mirrors the harness's own resolution so the `--output` path the runner passes to `execute.py` matches what `score.py` and `report.py` recompute from `--run-id`.
+
+## The dataset is built, not shipped
+
+Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored in strat-creator** — it is materialized from real internal RFE→strategy→review triples. Every run therefore builds it:
+
+- `before_script` clones `STRAT_DATA_REPO` (auth via `STRAT_DATA_TOKEN`, sent as an `Authorization` header so it cannot leak through a git error message) into a `umask 077` temp dir
+- runs `eval/scripts/build_dataset.py --data-repo <dir>/<STRAT_DATA_SUBDIR>`
+- deletes the checkout immediately — only the built cases are mounted into the sandbox, and the credential never enters it
+
+`eval/scripts/stage-assets.sh` (assess-strat rubric + architecture-context) is likewise run host-side. The eval's `before_all` hook then no-ops, so a clone failure surfaces during setup rather than halfway through case 1.
+
+## Confidentiality
+
+`opendatahub-io/strat-creator` is **public** and the eval cases are **internal**. The PR comment is therefore restricted by prompt to case identifiers, numeric scores, judge verdicts and run metrics — no strategy prose, RFE text, judge rationale, or names (see `runner._build_summary_prompt`). Full artifacts stay in this project's job artifacts; keep this project private.
+
+## Security considerations
+
+### Sandbox protections
+
+The eval runs inside an [OpenShell](https://github.com/NVIDIA/OpenShell) sandbox that provides:
+
+- **Filesystem isolation** (Landlock) — the sandbox cannot read or write host files outside its mount
+- **Network egress restrictions** — a domain allowlist (`ci/network-policy.json`) limits which hosts the sandbox can reach
+- **Credential isolation** — GitHub App credentials, the GCP service account key, and the strat-pipeline-data token never enter the sandbox
+
+### Residual risks when evaluating untrusted PRs
+
+Even with sandbox protections, evaluating a PR means executing attacker-controlled code and prompts inside the sandbox. Maintainers should understand these risks before triggering an eval:
+
+- **Prompt injection via skill content** — A malicious PR can modify SKILL.md, prompts, hook scripts, or `eval/eval.yaml` that Claude executes inside the sandbox. Claude runs with high autonomy — it can read/write sandbox files, make network calls to allowed domains, and spend inference budget. A crafted prompt could exfiltrate sandbox-visible data to an allowed domain.
+
+- **The dataset is inside the sandbox** — this is the difference from rfe-creator, and the one that matters most here. The built cases are real internal RFE and strategy content, mounted into a sandbox running PR-controlled code. A malicious PR could attempt to route that content to an allowed domain, or into the summary that gets posted to a public PR. Both the eval config and the hook scripts are part of the reviewed diff.
+
+- **Inference cost** — A full 24-case run is two opus steps per case plus a `samples: 3` agent judge, so it is substantially more expensive than the rfe-creator eval. A malicious PR could craft inputs that maximize token usage or trigger expensive retry loops. `execution.max_budget_usd` is a per-step runaway guard, not a total.
+
+- **Network exfiltration surface** — The sandbox allows egress to `*.aiplatform.googleapis.com`, `github.com`, `api.github.com`, `objects.githubusercontent.com`, and `oauth2.googleapis.com`. A compromised subprocess could POST data to these endpoints.
+
+- **GCP access token scope** — The sandbox receives a short-lived (1-hour) GCP access token for Vertex AI inference. If exfiltrated, it could be used for inference on the same GCP project until it expires.
+
+- **PR comment as output channel** — Eval results are posted back to a public PR. The confidentiality constraint in the summary prompt is a guardrail, not an enforcement boundary.
+
+### Current mitigations
+
+- Eval trigger requires write access to the strat-creator repo — only maintainers can initiate runs
+- GitHub App credentials and the strat-pipeline-data token never enter the sandbox
+- Network egress restricted to an explicit domain allowlist
+- GCP access token is short-lived (1-hour TTL) and scoped to a single project
+- OpenShell provides filesystem and process isolation
+- The summary prompt forbids reproducing case content in the public PR comment
+
+### Recommendations
+
+- **Review PR diffs before triggering eval** — pay special attention to `eval/eval.yaml`, `eval/scripts/stage-*.sh`, `eval/prompts/*`, SKILL.md files, and `scripts/`
+- **Do not trigger evals on PRs from unknown contributors** without first reviewing the code
+- **Start with `QUICK_MODE=true`** — one case, minutes instead of hours, and it catches most setup breakage before committing to a full run
+
+## Required CI/CD variables
+
+Set these in GitLab (Settings → CI/CD → Variables):
+
+| Variable | Type | Description |
+|---|---|---|
+| `AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY` | File | GCP service account key for Vertex AI |
+| `AIPCC_CICD_GCP_PROJECT_ID` | Variable | GCP project ID |
+| `GITHUB_APP_ID` | Variable (masked) | GitHub App ID for posting PR comments |
+| `red-hat-ai-first.private-key.pem` | Secure File | GitHub App PEM key (Settings → CI/CD → Secure Files) |
+| `STRAT_DATA_REPO` | Variable | `strat-pipeline-data` clone URL — no credentials in the URL |
+| `STRAT_DATA_TOKEN` | Variable (masked) | Read token for that repo; host-side only |
+
+## GitHub trigger setup (strat-creator side)
+
+Add these secrets to the strat-creator GitHub repo (Settings → Secrets and variables → Actions):
+
+- `GITLAB_TRIGGER_TOKEN` — a pipeline trigger token from this project
+- `GITLAB_TRIGGER_URL` — `https://gitlab.com/api/v4/projects/<project-id>/trigger/pipeline`
+
+## Development
+
+```bash
+make format # run ruff format (always run before committing)
+make test   # run pytest
+make lint   # run ruff linter + format check
+```

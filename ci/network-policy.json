@@ -1,0 +1,11 @@
+{
+  "type": "allowlist",
+  "allowed_domains": [
+    "*.aiplatform.googleapis.com",
+    "aiplatform.googleapis.com",
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "oauth2.googleapis.com"
+  ]
+}

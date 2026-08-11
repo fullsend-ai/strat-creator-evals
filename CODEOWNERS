@@ -1,0 +1,16 @@
+# CODEOWNERS for redhat/rhel-ai/agentic-ci/strat-creator-eval
+#
+# This file defines code ownership for merge request approvals.
+# When code_owner_approval_required is enabled on the protected branch,
+# at least one code owner must approve before an MR can be merged.
+#
+# Syntax: <pattern> <@owner1> <@owner2> ...
+# Docs:   https://docs.gitlab.com/ee/user/project/codeowners/
+#
+# To update: edit this file in an MR and get approval from a current code owner.
+
+# Code owners; source: https://rover.redhat.com/groups/group/gitlab-rhelai-agentic-ci-maintainers
+* @dhellmann @n1hility @kdreyer @emacchi @dchouras @gtrotman @danmcp @mprpic2 @eignatow
+
+# Only these owners can approve changes to CODEOWNERS itself
+CODEOWNERS @dhellmann @n1hility @kdreyer @emacchi @dchouras @eignatow @danmcp
