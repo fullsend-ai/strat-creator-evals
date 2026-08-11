@@ -28,7 +28,9 @@ variables:
   # entry is here so a one-off run can point at a fork.
   STRAT_DATA_REPO:
     value: "https://gitlab.com/redhat/rhel-ai/agentic-ci/strat-pipeline-data.git"
-    description: "strat-pipeline-data clone URL (no credentials in the URL)"
+    description: >-
+      strat-pipeline-data clone URL, no credentials in the URL. Default:
+      https://gitlab.com/redhat/rhel-ai/agentic-ci/strat-pipeline-data.git
   STRAT_DATA_SUBDIR:
     value: "RHAISTRAT"
     description: "Subdirectory of the data repo holding the prod triples"
