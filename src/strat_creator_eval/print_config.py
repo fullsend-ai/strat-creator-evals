@@ -47,6 +47,11 @@ _FIELDS: tuple[tuple[str, str, str], ...] = (
     # the reason is in the log above the failure rather than inferred from it.
     ("STRAT_DATA_REPO", "STRAT_DATA_REPO", "<unset>"),
     ("STRAT_DATA_SUBDIR", "STRAT_DATA_SUBDIR", "RHAISTRAT"),
+    # Which harness a run used is otherwise unrecoverable from the log: main
+    # moves, so two runs of the same pipeline can score on different judge
+    # code. These two say whether the run was pinned and to what.
+    ("HARNESS_REPO", "HARNESS_REPO", "opendatahub-io/agent-eval-harness"),
+    ("HARNESS_REF", "HARNESS_REF", "<default branch>"),
     ("QUICK_MODE", "QUICK_MODE", "false"),
     # The runner is installed from the checkout, so these say which runner code
     # ran — it cannot disagree with the pipeline it belongs to.

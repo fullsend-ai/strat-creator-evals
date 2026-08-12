@@ -33,6 +33,13 @@ class TestRenderConfig:
         assert "42" in out
         assert "<none>" not in out.split("GITHUB_PR_NUMBER:")[1].splitlines()[0]
 
+    def test_names_the_harness_the_run_scored_with(self):
+        """main moves, so two runs of the same pipeline can score on different
+        judge code unless HARNESS_REF pinned it."""
+        out = render_config({"HARNESS_REF": "judge-score-range"})
+        assert "judge-score-range" in out
+        assert "opendatahub-io/agent-eval-harness" in out
+
     def test_redacts_a_token_pasted_into_the_repo_url(self):
         """GitLab cannot mask a value containing "/", so a URL with embedded
         credentials would otherwise print in full."""

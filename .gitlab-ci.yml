@@ -48,6 +48,19 @@ variables:
   STRAT_DATA_SUBDIR:
     value: "RHAISTRAT"
     description: "Subdirectory of the data repo holding the prod triples"
+  # The harness is normally cloned unpinned from main so fixes land without a
+  # change here. These two exist for the cases where that is wrong: validating
+  # an unmerged harness PR, or holding the harness fixed across a comparison
+  # series so a harness change cannot be mistaken for a change in the code
+  # under test.
+  HARNESS_REPO:
+    value: ""
+    description: >-
+      agent-eval-harness clone URL override
+      (blank = https://github.com/opendatahub-io/agent-eval-harness.git)
+  HARNESS_REF:
+    value: ""
+    description: "agent-eval-harness branch, tag or commit SHA (blank = default branch)"
   QUICK_MODE:
     value: "false"
     options:
@@ -234,12 +247,18 @@ strat-creator-eval:
     # Clone agent-eval-harness into the workspace for direct script invocation.
     # It must be recent enough to support execution.steps (PR #172) and the
     # native agent: judge (PR #170) — both are on main, so a depth-1 clone of
-    # main has them. Pin this for a comparison series; harness changes can move
-    # step semantics and judge behaviour independently of the model under test.
+    # main has them. Set HARNESS_REF for a comparison series; harness changes
+    # can move step semantics and judge behaviour independently of the model
+    # under test.
     - |
-      echo "Cloning opendatahub-io/agent-eval-harness..."
-      git clone --depth 1 \
-        "https://github.com/opendatahub-io/agent-eval-harness.git" workspace/.eval-harness
+      HARNESS_URL="${HARNESS_REPO:-https://github.com/opendatahub-io/agent-eval-harness.git}"
+      echo "Cloning ${HARNESS_URL} @ ${HARNESS_REF:-default branch}..."
+      git clone --depth 1 "${HARNESS_URL}" workspace/.eval-harness
+      if [ -n "${HARNESS_REF}" ]; then
+        git -C workspace/.eval-harness fetch --depth 1 origin "${HARNESS_REF}"
+        git -C workspace/.eval-harness checkout FETCH_HEAD
+      fi
+      git -C workspace/.eval-harness --no-pager log -1 --format='Harness at %h %s'
 
     # strat-creator ships its own eval config — use it directly.
     # Inject runner.env so the eval subprocess gets the env vars it needs.
