@@ -32,10 +32,12 @@ variables:
     description: "PR number from opendatahub-io/strat-creator to evaluate (required)"
   GITHUB_REPO:
     value: "opendatahub-io/strat-creator"
-    description: "GitHub repository to evaluate (owner/name)"
+    description: >-
+      GitHub repository to evaluate, owner/name. Default:
+      opendatahub-io/strat-creator
   GITHUB_HEAD_REF:
     value: ""
-    description: "PR branch name (auto-fetched from PR number if blank)"
+    description: "PR branch name. Default: auto-fetched from the PR number"
   # strat-creator git-ignores eval/dataset/cases — it is built from real internal
   # RFE/strategy triples — so unlike rfe-creator there is no shipped dataset and
   # every run has to materialize one. The default is the prod data repo; the form
@@ -56,11 +58,13 @@ variables:
   HARNESS_REPO:
     value: ""
     description: >-
-      agent-eval-harness clone URL override
-      (blank = https://github.com/opendatahub-io/agent-eval-harness.git)
+      agent-eval-harness clone URL override. Default:
+      https://github.com/opendatahub-io/agent-eval-harness.git
   HARNESS_REF:
     value: ""
-    description: "agent-eval-harness branch, tag or commit SHA (blank = default branch)"
+    description: >-
+      agent-eval-harness branch, tag or commit SHA. Default: the repo's
+      default branch
   QUICK_MODE:
     value: "false"
     options:
