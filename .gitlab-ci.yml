@@ -101,7 +101,15 @@ strat-creator-eval:
   # case, so this budget covers roughly 9 of the ~24 cases. Use QUICK_MODE for
   # smoke runs; raise this before attempting a full sweep.
   timeout: 2h30m
-  image: quay.io/aipcc/agentic-ci/openshell:latest
+  # Pinned by digest, = tag 0.3.35, which pins supervisor v0.0.95-rhaiv.0.
+  # `:latest` on this repo is a per-commit CI build of openshell's main, not a
+  # release channel, so it moves without warning. On 2026-08-11 21:37 UTC it
+  # moved to supervisor v0.0.101-rhaiv.0, which carries openshell #2510
+  # ("bind static credentials to provider endpoints"). That rewrote
+  # gcp_token_response(), and the sandbox's GCE metadata emulator started
+  # answering 503 {"error":"token_unavailable"} mid-run — every judge lost its
+  # Vertex token at once. Re-pin deliberately after checking that commit range.
+  image: quay.io/aipcc/agentic-ci/openshell@sha256:2614a20f67e0d5d41b30b1521cc6c37f479f73cc3e5826e47941abf3499d14c6
   rules:
     - if: $CI_PIPELINE_SOURCE == "trigger"
       when: always
