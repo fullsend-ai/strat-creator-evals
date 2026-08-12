@@ -702,6 +702,15 @@ def run_eval(
         )
         # gRPC rejects newlines in any command argument — collapse to single line
         summary_prompt_oneline = " ".join(summary_prompt.split())
+        # Pass the run's resolved model ID, not an alias. This step used to pass
+        # `sonnet` to keep a cheap step cheap, but an alias is resolved by Claude
+        # Code against whatever the provider offers, and this Vertex project does
+        # not offer the whole catalogue — the alias fell through to the default
+        # tier and the job logged
+        #   Warning: Opus: Opus 5 not available — using Opus 4.6 for this session
+        # so the summary silently ran on a model nobody chose. MODEL is the single
+        # variable that says which models this project can reach (see CLAUDE.md);
+        # the summary has to obey it like every other step.
         subprocess.run(
             [
                 "openshell",
@@ -721,7 +730,7 @@ def run_eval(
                 "--permission-mode",
                 "bypassPermissions",
                 "--model",
-                "sonnet",
+                model,
                 "--max-budget-usd",
                 "0.50",
                 "-p",
