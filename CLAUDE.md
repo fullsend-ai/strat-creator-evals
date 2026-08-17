@@ -56,25 +56,25 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
    so the `--output` path the runner computes (`eval/runs/strat-creator-eval/<run-id>`)
    matches what `score.py` and `report.py` recompute from `--run-id`. If those drift,
    scoring silently reads an empty directory.
-2. **The dataset must be built.** `eval/dataset/cases/`, `eval/.assets/` and
+1. **The dataset must be built.** `eval/dataset/cases/`, `eval/.assets/` and
    `eval/runs/` are all git-ignored in strat-creator. `before_script` clones
    `STRAT_DATA_REPO` (`redhat/rhel-ai/agentic-ci/strat-pipeline-data`) and runs
    `eval/scripts/build_dataset.py`, then deletes the checkout.
    `eval/scripts/stage-assets.sh` runs host-side too. The clone authenticates
    with `CI_JOB_TOKEN` — strat-pipeline-data allowlists this project for it —
    and falls back to `STRAT_DATA_TOKEN` if that allowlist entry goes away.
-3. **Config lives under `eval/`.** `EVAL_CONFIG` defaults to `eval/eval.yaml`, and
+1. **Config lives under `eval/`.** `EVAL_CONFIG` defaults to `eval/eval.yaml`, and
    `dataset.path` resolves against the **config's directory**, not the workdir — see
    `cli._discover_quick_cases`.
-4. **Quick mode is one case, not two,** and does not lower effort. A strat case is
+1. **Quick mode is one case, not two,** and does not lower effort. A strat case is
    already two opus steps plus a `samples: 3` agent judge, and reducing effort would
    change what the quality judges are measuring.
-5. **The summary is confidentiality-constrained and cases are pseudonymized.** The
+1. **The summary is confidentiality-constrained and cases are pseudonymized.** The
    target repo is public and the cases are real internal RFEs, so even a case
    identifier cannot be published as-is — see below.
-6. **The job does not re-raise the eval's exit code.** It is recorded, logged and
+1. **The job does not re-raise the eval's exit code.** It is recorded, logged and
    reported in the PR comment; the job stays green.
-7. **No `generate-jira-cases`.** There is no real-Jira mode here.
+1. **No `generate-jira-cases`.** There is no real-Jira mode here.
 
 ## Confidentiality
 
@@ -117,6 +117,7 @@ internal RFE and strategy content. Therefore:
 | `STRAT_DATA_TOKEN` | **NEVER** | Fallback for the above; read only host-side |
 
 **Two env var paths into the sandbox:**
+
 - `_CI_ENV_VARS` in `runner.py` — sets vars on the parent sandbox process via
   `create_backend(extra_env=...)`. Only read-only GitHub context goes here.
 - `runner.env` in eval.yaml — injected by the CI `before_script` Python patch.
@@ -186,8 +187,7 @@ Optional:
   It is one variable because what it controls is which models the CI Vertex
   project can reach, and that is not per-role. Patching the config rather than
   passing flags is necessary, not stylistic: `--model` reaches `models.skill`
-  only, `execute.py` resolves the subagent as `--subagent-model >
-  models.subagent > skill model`, and `score.py` resolves the judge as
+  only, `execute.py` resolves the subagent as `--subagent-model > models.subagent > skill model`, and `score.py` resolves the judge as
   `per-judge model: > models.judge > $EVAL_JUDGE_MODEL` with no `--model` in the
   chain — so the other two fall back to eval.yaml's pins. Do not add a second
   model variable; the judge/skill split in eval.yaml is inherited from

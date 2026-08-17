@@ -7,8 +7,8 @@ Same shape as [rfe-creator-eval](https://gitlab.com/redhat/rhel-ai/agentic-ci/rf
 ## How it works
 
 1. A trigger in `opendatahub-io/strat-creator` (`.github/workflows/strat-creator-eval.yml`) fires this GitLab pipeline, passing the PR number and commit SHA
-2. The pipeline clones the PR branch, **builds the eval dataset** from the internal `strat-pipeline-data` repo, stages the read-only assets, runs the eval harness inside an OpenShell sandbox, and writes results to `workspace/eval-results/summary.md`
-3. The outer CI job posts the results as a GitHub PR comment using GitHub App auth — credentials never enter the sandbox
+1. The pipeline clones the PR branch, **builds the eval dataset** from the internal `strat-pipeline-data` repo, stages the read-only assets, runs the eval harness inside an OpenShell sandbox, and writes results to `workspace/eval-results/summary.md`
+1. The outer CI job posts the results as a GitHub PR comment using GitHub App auth — credentials never enter the sandbox
 
 Evals can also be triggered directly from the GitLab UI (CI/CD → Pipelines → Run Pipeline).
 
@@ -35,7 +35,7 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 **Cases are pseudonymized.** A case identifier is not just a ticket key: `build_dataset.py` forms it as `rfe_key` + a slug of the RFE title, so publishing one leaks the title, and the set of them leaks the composition of the dataset. Two layers handle this:
 
 1. `runner._build_summary_prompt` asks for the bare ticket key with the slug removed, so a title never reaches the host.
-2. `anonymize.py` replaces every identifier with `case-NN` in `github.py`, after the summary is read and before anything is posted. Anything key-shaped that is not in the dataset is redacted outright. This is the enforcement boundary — the prompt is written into a sandbox running PR-controlled skills, so it cannot be the last word.
+1. `anonymize.py` replaces every identifier with `case-NN` in `github.py`, after the summary is read and before anything is posted. Anything key-shaped that is not in the dataset is redacted outright. This is the enforcement boundary — the prompt is written into a sandbox running PR-controlled skills, so it cannot be the last word.
 
 The pseudonym → case mapping is written to `workspace/eval-results/case-map.md`, which is in this project's job artifacts and never posted. Numbering comes from the sorted dataset, so runs stay comparable. Full artifacts stay in this project's job artifacts; keep this project private.
 
