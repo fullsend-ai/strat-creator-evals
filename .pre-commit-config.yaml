@@ -6,8 +6,8 @@ repos:
         args: [--fix]
       - id: ruff-format
 
-  # Matches the python-tests CI job (uv run pytest tests/) so a failure surfaces
-  # at commit time instead of on push.
+  # Matches the python-tests CI job (uv run pytest tests/, uv run mypy src/) so
+  # a failure surfaces at commit time instead of on push.
   - repo: local
     hooks:
       - id: pytest
@@ -15,4 +15,10 @@ repos:
         entry: uv run pytest tests/
         language: system
         files: '^(src|tests)/.*\.py$'
+        pass_filenames: false
+      - id: mypy
+        name: mypy (Python type checking)
+        entry: uv run mypy src/
+        language: system
+        files: '^src/.*\.py$'
         pass_filenames: false

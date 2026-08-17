@@ -198,7 +198,7 @@ Optional:
 
 - `make sync` — Install/update dependencies (`uv sync`)
 - `make test` — Run pytest (via `uv run`)
-- `make lint` — Run ruff linter and format checker (via `uv run`)
+- `make lint` — Run ruff linter, format checker, and mypy (via `uv run`)
 - `make format` — Auto-format with ruff
 
 ## Before Pushing

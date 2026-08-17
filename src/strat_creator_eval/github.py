@@ -92,7 +92,8 @@ def get_installation_token(token: str, repo: str) -> str:
         timeout=15,
     )
     resp.raise_for_status()
-    return resp.json()["token"]
+    installation_token: str = resp.json()["token"]
+    return installation_token
 
 
 def delete_previous_comments(token: str, repo: str, pr_number: str) -> None:

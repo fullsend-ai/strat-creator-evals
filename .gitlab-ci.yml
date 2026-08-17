@@ -79,6 +79,7 @@ python-tests:
     - uv run pytest tests/
     - uv run ruff check src/ tests/
     - uv run ruff format --check src/ tests/
+    - uv run mypy src/
   rules:
     - if: $CI_PIPELINE_SOURCE == "web"
       when: never

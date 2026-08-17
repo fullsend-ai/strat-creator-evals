@@ -19,6 +19,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from agentic_ci.backends import create_backend
 from agentic_ci.backends.openshell import provider, sandbox
@@ -75,7 +76,7 @@ def _trust_workspace(path: str) -> None:
     print(f"  Trusted workspace: {path}", flush=True)
 
 
-def _read_eval_config(workdir: str, config: str = _DEFAULT_CONFIG) -> dict:
+def _read_eval_config(workdir: str, config: str = _DEFAULT_CONFIG) -> dict[str, Any]:
     """Read the eval config from the cloned strat-creator checkout."""
     eval_yaml = Path(workdir) / config
     if not eval_yaml.exists():
@@ -123,7 +124,7 @@ def _read_eval_name(workdir: str, config: str = _DEFAULT_CONFIG) -> str:
     return path.stem
 
 
-def _read_thresholds(workdir: str, config: str = _DEFAULT_CONFIG) -> dict:
+def _read_thresholds(workdir: str, config: str = _DEFAULT_CONFIG) -> dict[str, Any]:
     """Read the judge thresholds the eval is actually scored against.
 
     Same file score.py enforces, so the reported thresholds cannot drift
@@ -135,7 +136,7 @@ def _read_thresholds(workdir: str, config: str = _DEFAULT_CONFIG) -> dict:
     return _read_eval_config(workdir, config).get("thresholds") or {}
 
 
-def _format_thresholds(thresholds: dict) -> str:
+def _format_thresholds(thresholds: dict[str, Any]) -> str:
     """Render thresholds as a single line (the prompt is newline-collapsed)."""
     parts = []
     for judge, spec in sorted(thresholds.items()):
@@ -199,7 +200,7 @@ def _install_harness(workdir: str) -> None:
 def _build_summary_prompt(
     eval_name: str,
     run_id: str,
-    thresholds: dict | None = None,
+    thresholds: dict[str, Any] | None = None,
     verdict: str | None = None,
     verdict_details: list[str] | None = None,
 ) -> str:
@@ -481,7 +482,7 @@ def _sandbox_exec(
     *,
     capture: bool = False,
     check: bool = True,
-) -> subprocess.CompletedProcess:
+) -> subprocess.CompletedProcess[str]:
     """Run a command inside the sandbox with env sourced and PYTHONPATH set."""
     bash_cmd = (
         f". {_ENV_SCRIPT} && cd {shlex.quote(sandbox_workdir)} && "
@@ -500,7 +501,7 @@ def _sandbox_exec(
         "-c",
         bash_cmd,
     ]
-    kwargs: dict = {"check": check}
+    kwargs: dict[str, Any] = {"check": check}
     if capture:
         kwargs["capture_output"] = True
         kwargs["text"] = True
