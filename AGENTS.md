@@ -1,0 +1,227 @@
+# strat-creator-eval
+
+## Project Overview
+
+`strat-creator-eval` is a GitLab CI project that evaluates pull requests of
+`opendatahub-io/strat-creator` (GitHub) using `agent-eval-harness` inside OpenShell.
+
+It is the sibling of `rfe-creator-eval` and deliberately mirrors it. **All of the
+logic lives here.** `strat-creator` carries exactly one file for this integration —
+`.github/workflows/strat-creator-eval.yml` — and nothing else should be added there.
+
+The pipeline is triggered by GitHub Actions in the strat-creator repo, runs the eval
+inside an OpenShell sandbox, and posts results back to the GitHub PR via a post-step
+script that runs *outside* the sandbox. GitHub App credentials never enter OpenShell.
+
+## Architecture
+
+```
+Maintainer triggers workflow_dispatch (PR number) in strat-creator
+        ↓
+GitHub Actions → GitLab pipeline trigger API
+        ↓
+[Outer CI]
+  Clone strat-creator @ PR SHA → workspace/
+  Build eval/dataset/cases/ from strat-pipeline-data (host-side, creds never in sandbox)
+  Stage eval/.assets/ (assess-strat + architecture-context) host-side
+  Install anthropic[vertex] → workspace/.python-packages/
+  Clone agent-eval-harness → workspace/.eval-harness/
+  Patch workspace/eval/eval.yaml with runner.env (auth, proxy, TLS)
+        ↓
+[OpenShell sandbox — no GitHub credentials, no data-repo token]
+  runner.py orchestrates 6 steps via direct script invocation:
+    1. workspace.py — prepare workspace
+    2. execute.py  — run the refine → review pipeline (execution.steps, NO --skill)
+    3. collect.py  — collect artifacts
+    4. score.py    — rubric judges incl. the grounded architecture agent judge
+    5. report.py   — generate report
+    6. claude --print generates eval-results/summary.md (scores only — public PR)
+  runner.py downloads sandbox artifacts
+        ↓
+[Outer CI] post-github-results (strat_creator_eval.github)
+  → GitHub PR comment (uses GitHub App auth)
+```
+
+## Differences from rfe-creator-eval
+
+These are the places where copying rfe-creator-eval verbatim would be wrong:
+
+1. **Multi-step, no skill.** strat's `eval/eval.yaml` uses `execution.mode: case` with
+   `execution.steps` (`refine` → `strategy-refine`, `review` → `strategy-review`).
+   There is no top-level `skill:`, so `execute.py` must be invoked **without**
+   `--skill` (the two are mutually exclusive), and the run cannot be named after a
+   skill. `runner._read_eval_name` mirrors `EvalConfig.eval_name()` from the harness
+   so the `--output` path the runner computes (`eval/runs/strat-creator-eval/<run-id>`)
+   matches what `score.py` and `report.py` recompute from `--run-id`. If those drift,
+   scoring silently reads an empty directory.
+1. **The dataset must be built.** `eval/dataset/cases/`, `eval/.assets/` and
+   `eval/runs/` are all git-ignored in strat-creator. `before_script` clones
+   `STRAT_DATA_REPO` (`redhat/rhel-ai/agentic-ci/strat-pipeline-data`) and runs
+   `eval/scripts/build_dataset.py`, then deletes the checkout.
+   `eval/scripts/stage-assets.sh` runs host-side too. The clone authenticates
+   with `CI_JOB_TOKEN` — strat-pipeline-data allowlists this project for it —
+   and falls back to `STRAT_DATA_TOKEN` if that allowlist entry goes away.
+1. **Config lives under `eval/`.** `EVAL_CONFIG` defaults to `eval/eval.yaml`, and
+   `dataset.path` resolves against the **config's directory**, not the workdir — see
+   `cli._discover_quick_cases`.
+1. **Quick mode is one case, not two,** and does not lower effort. A strat case is
+   already two opus steps plus a `samples: 3` agent judge, and reducing effort would
+   change what the quality judges are measuring.
+1. **The summary is confidentiality-constrained and cases are pseudonymized.** The
+   target repo is public and the cases are real internal RFEs, so even a case
+   identifier cannot be published as-is — see below.
+1. **The job does not re-raise the eval's exit code.** It is recorded, logged and
+   reported in the PR comment; the job stays green.
+1. **No `generate-jira-cases`.** There is no real-Jira mode here.
+
+## Confidentiality
+
+`opendatahub-io/strat-creator` is a **public** repository. The eval dataset is real
+internal RFE and strategy content. Therefore:
+
+- `runner._build_summary_prompt` restricts the PR comment to numeric scores, judge
+  verdicts and run metrics. Do not relax that constraint, and do not add strategy
+  excerpts, judge rationale or reviewer prose to the summary format.
+- **Case identifiers are themselves confidential.** `build_dataset.py` forms a case ID
+  as `rfe_key` + `slugify(title)`, so it carries the RFE title. Two layers:
+  the prompt asks for the bare key with the slug removed, and `anonymize.py` maps every
+  identifier to `case-NN` in `github.py` before the comment is posted, redacting
+  anything key-shaped it cannot map. The prompt is a guardrail generated inside a
+  sandbox running PR-controlled skills; `anonymize.py` is the boundary — keep it
+  host-side and keep it last. The mapping goes to `workspace/eval-results/case-map.md`
+  (job artifacts, never posted). Pseudonym numbering comes from the sorted dataset, not
+  from the summary, so a subset run labels cases the same way a full run does.
+- Full run artifacts stay in this project's GitLab job artifacts. Keep this project
+  private.
+- `print_config` redacts userinfo from `STRAT_DATA_REPO` — GitLab cannot mask a value
+  containing `/`, so a URL with an embedded token would otherwise print in full.
+
+## Credential Rules
+
+| Variable | Enters sandbox via | Reason |
+|---|---|---|
+| `GITHUB_PR_NUMBER` | `_CI_ENV_VARS` (runner.py) | Labels results (read-only context) |
+| `GITHUB_REPO` | `_CI_ENV_VARS` | Labels results (read-only context) |
+| `GITHUB_SHA` | `_CI_ENV_VARS` | Labels results (read-only context) |
+| `GITHUB_HEAD_REF` | `_CI_ENV_VARS` | Labels results (read-only context) |
+| `GCP_SA_ACCESS_TOKEN` | `runner.env` (eval.yaml patch) | Vertex AI auth for subprocess |
+| `ANTHROPIC_VERTEX_PROJECT_ID` | `runner.env` | Vertex AI project for subprocess |
+| `HTTP_PROXY` / `HTTPS_PROXY` | `runner.env` | Sandbox routes traffic through proxy |
+| `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` | `runner.env` | TLS for sandbox proxy's custom CA |
+| `GIT_SSL_CAINFO` | `runner.env` | Git TLS inside the sandbox |
+| `GITHUB_APP_ID` | **NEVER** | GitHub App auth from outer CI only |
+| `red-hat-ai-first.private-key.pem` | **NEVER** | GitHub App PEM (Secure File), outer CI only |
+| `CI_JOB_TOKEN` | **NEVER** | Clones the data repo host-side in `before_script` |
+| `STRAT_DATA_TOKEN` | **NEVER** | Fallback for the above; read only host-side |
+
+**Two env var paths into the sandbox:**
+
+- `_CI_ENV_VARS` in `runner.py` — sets vars on the parent sandbox process via
+  `create_backend(extra_env=...)`. Only read-only GitHub context goes here.
+- `runner.env` in eval.yaml — injected by the CI `before_script` Python patch.
+  Bypasses the eval harness `_SAFE_ENV_KEYS` filter so the `claude --print`
+  subprocess gets auth, proxy, and TLS vars.
+
+The patch writes that env to **two** places, and both are required. `score.py`'s
+`_load_agent_judge` does not reuse the eval's runner — it builds the judge's
+runner from `agent.get("runner") or RunnerConfig()`, so a native `agent:` judge
+with no `agent.runner` block gets a default whose `env` is empty and falls back
+to `_SAFE_ENV_KEYS`, which has no Vertex token, no metadata host, no proxy and
+no CA bundle. The `before_script` therefore also writes the same dict to
+`judges[*].agent.runner.env` for every judge with an `agent:` mapping. LLM and
+check judges need nothing: they run in-process and already inherit `os.environ`.
+That asymmetry is what made the 2026-08-11 run look healthy — the three LLM
+judges scored while `architecture_score` errored out three samples for three,
+at zero turns and zero cost. `tests/test_ci_config_patch.py` runs the real
+embedded source and guards both paths.
+
+## Repository Structure
+
+```
+src/strat_creator_eval/
+  cli.py        — CLI entry point. Parses args, normalizes AIPCC env vars,
+                  discovers quick-mode cases, validates workdir exists.
+  runner.py     — Eval pipeline orchestrator. Sets up the OpenShell sandbox,
+                  runs all 6 eval steps, downloads artifacts, returns exit code.
+  github.py     — Posts eval results to a GitHub PR comment. Uses GitHub App
+                  auth; runs OUTSIDE OpenShell. Entry point: post-github-results.
+  anonymize.py  — Replaces case identifiers with case-NN pseudonyms. Called by
+                  github.py immediately before posting; the last thing between
+                  an internal RFE key and a public comment.
+  print_config.py — Echoes every variable that shapes the run to the job log,
+                  called first thing in cli.main() (before the workdir check).
+
+ci/
+  network-policy.json            — Domain allowlist for sandbox egress.
+
+tests/
+  test_cli.py    — CLI: quick-case discovery, env normalization, workdir validation.
+  test_runner.py — Runner: eval-name resolution, thresholds, summary prompt, env.
+  test_github.py — GitHub PR posting (JWT, token exchange, comment lifecycle,
+                   pseudonymization of the posted body).
+  test_anonymize.py — Case-ID mapping, redaction of unmapped keys, mapping file.
+```
+
+## Required CI/CD Variables
+
+Set these in GitLab (Settings → CI/CD → Variables):
+
+- `AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY` — GCP service account key JSON (File variable)
+- `AIPCC_CICD_GCP_PROJECT_ID` — GCP project ID for Vertex AI
+- `GITHUB_APP_ID` — GitHub App ID (masked CI/CD variable)
+- `red-hat-ai-first.private-key.pem` — GitHub App PEM key (Secure File)
+
+Optional:
+
+- `STRAT_DATA_REPO` — override the data repo (defaults to prod `strat-pipeline-data`)
+- `STRAT_DATA_TOKEN` — fallback read token for it (masked), if the `CI_JOB_TOKEN`
+  allowlist entry on strat-pipeline-data is ever removed
+- `MODEL` — replaces **all three** model roles (`skill`, `subagent`, `judge`) via a
+  `before_script` patch of the checkout's eval.yaml. **Defaults to
+  `claude-opus-4-6`** in the CI variables block, not to blank: eval.yaml pins the
+  judge to `claude-opus-4-8`, which 404s on this Vertex project (2026-08-11 — all
+  four rubric dimensions scored `n/a`). Blanking it restores that failure. Remove
+  the default once the project can reach the pinned judge.
+  It is one variable because what it controls is which models the CI Vertex
+  project can reach, and that is not per-role. Patching the config rather than
+  passing flags is necessary, not stylistic: `--model` reaches `models.skill`
+  only, `execute.py` resolves the subagent as `--subagent-model > models.subagent > skill model`, and `score.py` resolves the judge as
+  `per-judge model: > models.judge > $EVAL_JUDGE_MODEL` with no `--model` in the
+  chain — so the other two fall back to eval.yaml's pins. Do not add a second
+  model variable; the judge/skill split in eval.yaml is inherited from
+  model-compare, where the grader is held fixed while the candidate varies. Here
+  the code under test varies and the model does not.
+
+## Commands
+
+- `make sync` — Install/update dependencies (`uv sync`)
+- `make test` — Run pytest (via `uv run`)
+- `make lint` — Run ruff linter, format checker, and mypy (via `uv run`)
+- `make format` — Auto-format with ruff
+
+## Before Pushing
+
+Always run `make format` before committing or pushing:
+
+```bash
+make format && make lint
+```
+
+Failing to format first will cause `ruff format --check` to fail in CI.
+
+## Development Notes
+
+- The runner is always installed from the checkout (`uv pip install --system .`),
+  so a pipeline runs the code on the branch it was started from.
+- CI jobs run in `quay.io/aipcc/agentic-ci/openshell`, **pinned by digest**
+  (`sha256:2614a20f…`, = tag `0.3.35`, supervisor `v0.0.95-rhaiv.0`). `:latest`
+  there is a per-commit build of openshell's `main`, not a release channel — see
+  the comment on the `image:` key for what floating on it cost us on 2026-08-11.
+  Bump the digest deliberately, and read the supervisor commit range first.
+- Sandbox image: `quay.io/aipcc/agentic-ci/claude-sandbox:latest`
+- Pipeline uses runner tags: `aipcc-small-x86_64`
+- Python code follows `ruff` linting with `line-length = 100`
+- The harness clone must be recent enough for `execution.steps` (harness PR #172)
+  and the native `agent:` judge (PR #170). Both are on `main`. Pin the clone for a
+  comparison series — harness changes move step semantics and judge behaviour
+  independently of the model under test.

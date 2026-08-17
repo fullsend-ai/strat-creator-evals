@@ -710,7 +710,7 @@ def run_eval(
         # tier and the job logged
         #   Warning: Opus: Opus 5 not available — using Opus 4.6 for this session
         # so the summary silently ran on a model nobody chose. MODEL is the single
-        # variable that says which models this project can reach (see CLAUDE.md);
+        # variable that says which models this project can reach (see AGENTS.md);
         # the summary has to obey it like every other step.
         subprocess.run(
             [
