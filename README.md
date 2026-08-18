@@ -46,7 +46,7 @@ The pseudonym → case mapping is written to `workspace/eval-results/case-map.md
 The eval runs inside an [OpenShell](https://github.com/NVIDIA/OpenShell) sandbox that provides:
 
 - **Filesystem isolation** (Landlock) — the sandbox cannot read or write host files outside its mount
-- **Network egress restrictions** — a domain allowlist (`ci/network-policy.json`) limits which hosts the sandbox can reach
+- **Network egress restrictions** — the sandbox can only reach an allowlist of hosts (Vertex AI, GitHub, GitLab, PyPI, the Anthropic API); everything else is denied
 - **Credential isolation** — GitHub App credentials, the GCP service account key, and the strat-pipeline-data token never enter the sandbox
 
 ### Residual risks when evaluating untrusted PRs

@@ -516,7 +516,6 @@ def run_eval(
     verbose: bool = False,
     image: str | None = None,
     model: str | None = None,
-    policy: str | None = None,
 ) -> int:
     """Run the eval harness scripts inside the OpenShell sandbox.
 
@@ -567,7 +566,6 @@ def run_eval(
         workdir=workdir,
         image=image,
         extra_env=extra_env,
-        policy=policy,
     )
 
     step_ids = " -> ".join(str(s.get("id", "?")) for s in steps) or "(none)"

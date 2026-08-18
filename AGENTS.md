@@ -151,9 +151,6 @@ src/strat_creator_eval/
   print_config.py — Echoes every variable that shapes the run to the job log,
                   called first thing in cli.main() (before the workdir check).
 
-ci/
-  network-policy.json            — Domain allowlist for sandbox egress.
-
 tests/
   test_cli.py    — CLI: quick-case discovery, env normalization, workdir validation.
   test_runner.py — Runner: eval-name resolution, thresholds, summary prompt, env.
@@ -221,6 +218,20 @@ Failing to format first will cause `ruff format --check` to fail in CI.
 - Sandbox image: `quay.io/aipcc/agentic-ci/claude-sandbox:latest`
 - Pipeline uses runner tags: `aipcc-small-x86_64`
 - Python code follows `ruff` linting with `line-length = 100`
+- Network egress: the sandbox allowlist is `DEFAULT_ENDPOINTS` in agentic-ci's
+  `backends/openshell/policy.py` — Vertex AI, oauth2, github.com, gitlab.com, PyPI
+  and api.anthropic.com. This repo carries no policy file of its own and passes no
+  `--policy`. It used to ship `ci/network-policy.json`, which never did anything:
+  the pinned agentic-ci (0.2.25) ignores the file and returns the defaults, and
+  even on 0.3.x the mechanism reads YAML `endpoints:` in `host:port:access` form
+  and **merges** into the defaults. So the file's JSON `allowed_domains` was never
+  parsed, and no file there could have *restricted* egress in the first place — the
+  API only adds. To grant *extra* egress, add `.agentic-ci/openshell-policy.yml`
+  with an `endpoints:` list, as rfe-assessor and rfe-autofixer do, and bump
+  agentic-ci past 0.3 so it is read.
+- Per-binary egress is a separate mechanism and does work: `_allow_python_network()`
+  in runner.py shells out to `openshell policy update --binary … --add-endpoint …`,
+  which is what lets score.py's judges reach Vertex AI.
 - The harness clone must be recent enough for `execution.steps` (harness PR #172)
   and the native `agent:` judge (PR #170). Both are on `main`. Pin the clone for a
   comparison series — harness changes move step semantics and judge behaviour

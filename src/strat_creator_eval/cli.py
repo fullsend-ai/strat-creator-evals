@@ -104,11 +104,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output")
     parser.add_argument("--image", default=None, help="Container image override")
     parser.add_argument(
-        "--policy",
-        default=None,
-        help="Network policy file override for the OpenShell sandbox",
-    )
-    parser.add_argument(
         "--eval-config",
         default=_DEFAULT_CONFIG,
         help=f"Eval config file in the workspace (default: {_DEFAULT_CONFIG})",
@@ -166,7 +161,6 @@ def main(argv: list[str] | None = None) -> int:
         verbose=args.verbose,
         image=args.image,
         model=args.model,
-        policy=args.policy,
     )
 
 

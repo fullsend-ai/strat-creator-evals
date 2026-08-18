@@ -355,7 +355,6 @@ strat-creator-eval:
       STRAT_EVAL_ARGS=(
         --workdir workspace
         --eval-config "${EVAL_CONFIG}"
-        --policy "${CI_PROJECT_DIR}/ci/network-policy.json"
       )
       if [ -n "${MODEL}" ]; then
         STRAT_EVAL_ARGS+=(--model "${MODEL}")
