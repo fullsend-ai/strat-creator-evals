@@ -43,6 +43,62 @@ class TestFallbackComment:
         assert "http" not in body
         assert "](" not in body
 
+    def test_includes_persisted_verdict(self, monkeypatch, tmp_path):
+        """The runner writes verdict.json exactly so a dead summary step cannot
+        drop a FAIL from the PR comment."""
+        import json
+
+        monkeypatch.delenv("EVAL_EXIT_CODE", raising=False)
+        monkeypatch.chdir(tmp_path)
+        verdict = tmp_path / "workspace" / "eval-results" / "verdict.json"
+        verdict.parent.mkdir(parents=True)
+        verdict.write_text(
+            json.dumps({"verdict": "FAIL", "details": ["[scope_score] mean: >= 1.5 -> 0.0"]})
+        )
+
+        body = fallback_comment()
+
+        assert "produced no summary" in body
+        assert "**Thresholds: FAIL**" in body
+        assert "[scope_score] mean: >= 1.5 -> 0.0" in body
+
+    def test_the_verdict_section_still_links_nothing(self, monkeypatch, tmp_path):
+        """The no-links invariant has to survive the new section too — this
+        comment lands on a public PR and the job log is internal."""
+        import json
+
+        monkeypatch.setenv("EVAL_EXIT_CODE", "1")
+        monkeypatch.setenv("CI_JOB_URL", "https://gitlab.com/job/123")
+        monkeypatch.chdir(tmp_path)
+        verdict = tmp_path / "workspace" / "eval-results" / "verdict.json"
+        verdict.parent.mkdir(parents=True)
+        verdict.write_text(json.dumps({"verdict": "FAIL", "details": ["[scope_score] -> 0.0"]}))
+
+        body = fallback_comment()
+
+        assert "**Thresholds: FAIL**" in body
+        assert "gitlab" not in body.lower()
+        assert "http" not in body
+        assert "](" not in body
+
+    def test_corrupt_verdict_file_is_ignored(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("EVAL_EXIT_CODE", raising=False)
+        monkeypatch.chdir(tmp_path)
+        verdict = tmp_path / "workspace" / "eval-results" / "verdict.json"
+        verdict.parent.mkdir(parents=True)
+        verdict.write_text("{not json")
+
+        body = fallback_comment()
+
+        assert "produced no summary" in body
+        assert "Thresholds" not in body
+
+    def test_no_verdict_file_leaves_comment_unchanged(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("EVAL_EXIT_CODE", raising=False)
+        monkeypatch.chdir(tmp_path)
+
+        assert "Thresholds" not in fallback_comment()
+
     def test_keeps_the_results_heading(self, monkeypatch):
         monkeypatch.delenv("EVAL_EXIT_CODE", raising=False)
         monkeypatch.delenv("CI_JOB_URL", raising=False)

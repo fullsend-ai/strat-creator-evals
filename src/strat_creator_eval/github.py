@@ -15,6 +15,7 @@ The PEM key is read from the GitLab Secure File at .secure_files/red-hat-ai-firs
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -26,10 +27,35 @@ import requests
 from strat_creator_eval.anonymize import anonymize, build_case_map, render_case_map
 
 RESULTS_FILE = "workspace/eval-results/summary.md"
+VERDICT_FILE = "workspace/eval-results/verdict.json"
 DATASET_DIR = "workspace/eval/dataset/cases"
 CASE_MAP_FILE = "workspace/eval-results/case-map.md"
 COMMENT_MARKER = "<!-- strat-creator-eval"
 API_BASE = "https://api.github.com"
+
+
+def _verdict_section() -> str:
+    """Threshold verdict the runner persisted independently of the summary.
+
+    The verdict normally travels inside summary.md; when the summary step dies
+    the fallback comment would otherwise say nothing about thresholds and a
+    FAIL would vanish from the PR. Best-effort: a missing or corrupt file just
+    means no section.
+    """
+    path = Path(VERDICT_FILE)
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict) or not data.get("verdict"):
+        return ""
+    lines = [f"\n\n**Thresholds: {data['verdict']}**"]
+    details = data.get("details")
+    if isinstance(details, list):
+        lines.extend(f"- {d}" for d in details)
+    return "\n".join(lines)
 
 
 def fallback_comment() -> str:
@@ -52,6 +78,7 @@ def fallback_comment() -> str:
     return (
         f"## strat-creator Eval Results\n\n"
         f":warning: {reason} A maintainer will need to check the CI job log."
+        f"{_verdict_section()}"
     )
 
 

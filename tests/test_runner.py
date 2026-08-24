@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import json
 import subprocess
 
 import pytest
@@ -11,9 +13,12 @@ from strat_creator_eval.runner import (
     _build_summary_prompt,
     _collect_extra_env,
     _format_thresholds,
+    _persist_verdict,
     _read_eval_name,
     _read_thresholds,
+    _teardown,
     _threshold_verdict,
+    _warn_if_no_summary,
 )
 
 _STEPS_YAML = """\
@@ -489,3 +494,174 @@ class TestRunEvalGuards:
         to start just to fail inside it."""
         assert runner.run_eval(workdir=str(tmp_path), run_id="r1") == 1
         assert "not found" in capsys.readouterr().out
+
+
+class TestPersistVerdict:
+    """The verdict has to reach the PR even when the summary step does not.
+
+    Ported from rfe-creator-eval, where a full run hit the summary budget cap
+    and its FAIL never reached the PR. Not hypothetical here either: the last
+    real run computed a FAIL and it survived only because the summary did.
+    """
+
+    def test_writes_verdict_and_details(self, tmp_path):
+        _persist_verdict(str(tmp_path), "FAIL", ["[scope_score] mean: >= 1.5 -> 0.0"])
+
+        data = json.loads((tmp_path / "eval-results" / "verdict.json").read_text())
+        assert data == {"verdict": "FAIL", "details": ["[scope_score] mean: >= 1.5 -> 0.0"]}
+
+    def test_no_verdict_writes_nothing(self, tmp_path):
+        """score.py printing no REGRESSIONS line means nobody computed a
+        verdict — writing one here would invent it."""
+        _persist_verdict(str(tmp_path), None, [])
+
+        assert not (tmp_path / "eval-results").exists()
+
+    def test_write_failure_does_not_raise(self, tmp_path):
+        """Best-effort: the results are already downloaded by this point, and a
+        full disk must not turn a finished eval into a red job."""
+        (tmp_path / "eval-results").write_text("a file where the directory should go")
+
+        _persist_verdict(str(tmp_path), "PASS", [])
+
+
+class TestTeardown:
+    """`sandbox.download` runs with check=True and `backend.stop()` propagates
+    from `sandbox.delete()`, so a failure in either would otherwise lose the
+    verdict — the same loss verdict.json exists to prevent, from the other end.
+    """
+
+    @staticmethod
+    def _backend():
+        class _Backend:
+            stopped = False
+
+            def stop(self):
+                self.stopped = True
+
+        return _Backend()
+
+    def test_verdict_is_written_when_the_download_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            runner.sandbox,
+            "download",
+            lambda *a, **k: (_ for _ in ()).throw(
+                subprocess.CalledProcessError(1, "openshell sandbox download")
+            ),
+        )
+
+        with pytest.raises(subprocess.CalledProcessError):
+            _teardown(self._backend(), "/sandbox/workspace", str(tmp_path), "FAIL", ["x -> y"])
+
+        data = json.loads((tmp_path / "eval-results" / "verdict.json").read_text())
+        assert data == {"verdict": "FAIL", "details": ["x -> y"]}
+
+    def test_verdict_is_written_when_stop_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(runner.sandbox, "download", lambda *a, **k: None)
+        backend = self._backend()
+        monkeypatch.setattr(
+            backend, "stop", lambda: (_ for _ in ()).throw(RuntimeError("gateway gone"))
+        )
+
+        with pytest.raises(RuntimeError):
+            _teardown(backend, "/sandbox/workspace", str(tmp_path), "PASS", [])
+
+        assert (tmp_path / "eval-results" / "verdict.json").exists()
+
+    def test_the_failure_still_propagates(self, monkeypatch, tmp_path):
+        """Persisting must not turn a broken teardown into a clean one."""
+        monkeypatch.setattr(
+            runner.sandbox,
+            "download",
+            lambda *a, **k: (_ for _ in ()).throw(OSError("no route to host")),
+        )
+
+        with pytest.raises(OSError, match="no route to host"):
+            _teardown(self._backend(), "/sandbox/workspace", str(tmp_path), "FAIL", [])
+
+    def test_the_download_lands_before_the_write(self, monkeypatch, tmp_path):
+        """Ordering, not just presence: the download lands in this same
+        directory, so a verdict written first is one it can replace."""
+        order = []
+        monkeypatch.setattr(runner.sandbox, "download", lambda *a, **k: order.append("download"))
+        monkeypatch.setattr(runner, "_persist_verdict", lambda *a, **k: order.append("persist"))
+
+        _teardown(self._backend(), "/sandbox/workspace", str(tmp_path), "PASS", [])
+
+        assert order == ["download", "persist"]
+
+    def test_the_sandbox_is_stopped_on_the_happy_path(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(runner.sandbox, "download", lambda *a, **k: None)
+        backend = self._backend()
+
+        _teardown(backend, "/sandbox/workspace", str(tmp_path), None, [])
+
+        assert backend.stopped
+
+
+class TestWarnIfNoSummary:
+    """A summary that was never written should say so in the job log.
+
+    This matters more here than in rfe-creator-eval: strat-creator git-ignores
+    eval/dataset/cases, so a full run's size depends on whichever
+    STRAT_DATA_REPO the form points at and no fixed budget is right for every
+    dataset.
+    """
+
+    def test_warns_when_the_summary_is_missing(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            runner,
+            "_sandbox_exec",
+            lambda *a, **k: subprocess.CompletedProcess(args=[], returncode=1),
+        )
+
+        _warn_if_no_summary("/sandbox/workspace")
+
+        out = capsys.readouterr().out
+        assert "WARNING" in out
+        assert "eval-results/summary.md" in out
+
+    def test_silent_when_the_summary_exists(self, monkeypatch, capsys):
+        """The common path. A warning on every run is one nobody reads."""
+        monkeypatch.setattr(
+            runner,
+            "_sandbox_exec",
+            lambda *a, **k: subprocess.CompletedProcess(args=[], returncode=0),
+        )
+
+        _warn_if_no_summary("/sandbox/workspace")
+
+        assert capsys.readouterr().out == ""
+
+    def test_the_probe_cannot_fail_the_run(self, monkeypatch):
+        """check=False: a diagnostic that aborts a finished eval is worse than
+        the silence it replaces."""
+        seen: dict = {}
+
+        def _fake(sandbox_workdir, cmd, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(args=[], returncode=0)
+
+        monkeypatch.setattr(runner, "_sandbox_exec", _fake)
+        _warn_if_no_summary("/sandbox/workspace")
+
+        assert seen["check"] is False
+
+
+class TestRunEvalWiring:
+    """Both helpers are only useful if `run_eval` still calls them.
+
+    Source assertions rather than behavior tests, deliberately: `run_eval` is a
+    long chain of subprocess calls with no test of its own, and standing up
+    enough mocks to reach these two lines would test the mocks.
+    """
+
+    def test_teardown_is_the_finally(self):
+        source = inspect.getsource(runner.run_eval)
+
+        assert "_teardown(backend, sandbox_workdir, workdir, verdict, verdict_details)" in source
+
+    def test_the_summary_step_is_followed_by_the_check(self):
+        source = inspect.getsource(runner.run_eval)
+
+        assert "_warn_if_no_summary(sandbox_workdir)" in source

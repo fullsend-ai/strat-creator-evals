@@ -13,6 +13,7 @@ single skill, so there is no ``skill`` field to name the run after — see
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -171,6 +172,93 @@ def _threshold_verdict(score_output: str) -> tuple[str | None, list[str]]:
         if line.strip().startswith("[") and "->" in line
     ]
     return "FAIL", details
+
+
+def _persist_verdict(workdir: str, verdict: str | None, details: list[str]) -> None:
+    """Write the threshold verdict where post-github-results can find it.
+
+    The verdict normally reaches the PR comment through the generated summary,
+    so a summary step that dies takes the verdict with it and the fallback
+    comment says nothing about thresholds — a FAIL disappears from the PR
+    entirely. This file is the summary-independent copy.
+
+    Ported from rfe-creator-eval, where the loss was observed rather than
+    predicted: a full run hit the summary budget cap and its FAIL never
+    reached the PR. This project has not been bitten yet only because it has
+    not done a full run — its last one was a single case. The FAIL verdict
+    itself is not hypothetical here; that run produced one.
+
+    Best-effort: the comment must still post without it.
+    """
+    if not verdict:
+        return
+    results_dir = Path(workdir) / "eval-results"
+    try:
+        results_dir.mkdir(parents=True, exist_ok=True)
+        (results_dir / "verdict.json").write_text(
+            json.dumps({"verdict": verdict, "details": details})
+        )
+    except OSError as exc:
+        print(f"WARNING: could not write verdict.json: {exc}", flush=True)
+
+
+def _teardown(
+    backend: Any,
+    sandbox_workdir: str,
+    workdir: str,
+    verdict: str | None,
+    verdict_details: list[str],
+) -> None:
+    """Bring the results home, stop the sandbox, and record the verdict anyway.
+
+    The verdict write is nested in its own ``finally`` because both calls above
+    it can raise: ``sandbox.download`` runs with ``check=True`` and
+    ``backend.stop()`` propagates from ``sandbox.delete()``. Losing the verdict
+    to a failed download is the same loss ``verdict.json`` exists to prevent,
+    reached from the other end — the summary is gone either way, and the
+    thresholds should still reach the PR.
+
+    The write stays *after* the download rather than before it. The download
+    lands in this same directory, so a file written first is a file it can
+    replace.
+
+    Extracted from ``run_eval`` so that guarantee is testable: ``run_eval``
+    itself is a long chain of subprocess calls, and the behavior worth pinning
+    here is three lines of ordering.
+    """
+    try:
+        print("--- Downloading results ---", flush=True)
+        sandbox.download(sandbox_workdir, workdir)
+        backend.stop()
+    finally:
+        _persist_verdict(workdir, verdict, verdict_details)
+
+
+def _warn_if_no_summary(sandbox_workdir: str) -> None:
+    """Say so when the summary step produced nothing.
+
+    The step runs with ``check=False`` on purpose — a missing summary is not
+    worth reddening a finished eval — but that also means a failure leaves no
+    trace beyond whatever Claude Code printed.
+
+    This matters more here than in rfe-creator-eval. strat-creator git-ignores
+    ``eval/dataset/cases``; the dataset is materialized per run from
+    ``STRAT_DATA_REPO``, so the size of a full run is a property of whichever
+    data repo the form points at. No fixed budget is right for every dataset,
+    and this is what makes a wrong one visible instead of silent.
+
+    The check is for the artifact rather than the exit code, because the exit
+    code only covers the ways Claude Code knows it failed. A step that exits 0
+    having written nothing is the same problem to whoever reads the comment.
+    """
+    result = _sandbox_exec(sandbox_workdir, "test -s eval-results/summary.md", check=False)
+    if result.returncode != 0:
+        print(
+            "WARNING: the summary step wrote no eval-results/summary.md — the PR "
+            "comment will use the fallback. Check the step's output above for a "
+            "budget abort or an API error.",
+            flush=True,
+        )
 
 
 def _install_harness(workdir: str) -> None:
@@ -730,18 +818,24 @@ def run_eval(
                 "bypassPermissions",
                 "--model",
                 model,
+                # Raised with rfe-creator-eval, where a 20-case summary.yaml
+                # (~170K) on opus blew the old 0.50 cap and no summary.md was
+                # written. This number is inherited from there, not measured
+                # here — strat-creator git-ignores eval/dataset/cases, so a
+                # full run's size depends on whichever STRAT_DATA_REPO the form
+                # points at, and no fixed cap is right for every dataset.
+                # _warn_if_no_summary is what makes a wrong one visible.
                 "--max-budget-usd",
-                "0.50",
+                "2.50",
                 "-p",
                 summary_prompt_oneline,
             ],
             check=False,
         )
+        _warn_if_no_summary(sandbox_workdir)
 
     finally:
-        print("--- Downloading results ---", flush=True)
-        sandbox.download(sandbox_workdir, workdir)
-        backend.stop()
+        _teardown(backend, sandbox_workdir, workdir, verdict, verdict_details)
 
     runs_path = Path(workdir) / "eval" / "runs"
     has_runs = runs_path.is_dir() and any(runs_path.iterdir())
