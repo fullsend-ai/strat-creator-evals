@@ -34,6 +34,7 @@ from agentic_ci.backends.openshell.policy import resolve_endpoints
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 # Where the sourced env script lands inside every sandbox. Matches
 # OpenShellBackend._ENV_SCRIPT — the harness scripts source this path.
@@ -189,6 +190,48 @@ class Sandbox:
             f"{cmd}"
         )
         return self.exec_raw(["bash", "-c", bash_cmd], capture=capture, check=check)
+
+    def exec_to_file(
+        self,
+        workdir: str,
+        cmd: str,
+        log_path: Path,
+    ) -> int:
+        """Run a command in the sandbox, streaming its output to ``log_path``.
+
+        Returns the exit code. Never raises on a non-zero exit — the caller
+        decides what a failing step means.
+
+        The child writes the file directly rather than the parent buffering and
+        writing at the end, which is the whole point: a sharded run that is
+        killed (job timeout, OOM, a quota storm taking every shard down at
+        once) still leaves everything each shard managed to print. Buffering
+        loses all of it, and a run long enough to need sharding is exactly the
+        run most likely to be killed.
+
+        stderr is merged into stdout so the file reads in the order the step
+        actually produced it.
+        """
+        bash_cmd = (
+            f". {ENV_SCRIPT} && cd {shlex.quote(workdir)} && "
+            f"PYTHONPATH={workdir}/.python-packages:$PYTHONPATH "
+            f"{cmd}"
+        )
+        args = [
+            "openshell",
+            "sandbox",
+            "exec",
+            "--name",
+            self.name,
+            "--no-tty",
+            "--",
+            "bash",
+            "-c",
+            bash_cmd,
+        ]
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w") as handle:
+            return subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT).wait()
 
     def write_env_script(
         self,

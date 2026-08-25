@@ -594,6 +594,28 @@ def _report_policy_denials(sb: Sandbox) -> None:
         print(f"    ... {len(denials) - _MAX_DENIALS_SHOWN} more", flush=True)
 
 
+# How much of a shard's log to echo into the job log when it finishes. Enough
+# to see the harness's own EXIT/DURATION/COST summary and whatever failed just
+# before it, without pasting thousands of lines per shard.
+_LOG_TAIL_LINES = 40
+
+
+def _echo_log_tail(label: str, log_path: Path) -> None:
+    """Print the tail of a shard's log so the job log is not silent."""
+    try:
+        lines = log_path.read_text(errors="replace").splitlines()
+    except OSError as exc:
+        print(f"  {label} could not read {log_path.name}: {exc}", flush=True)
+        return
+    shown = lines[-_LOG_TAIL_LINES:]
+    elided = len(lines) - len(shown)
+    header = f"----- {label} execute.py, last {len(shown)} of {len(lines)} lines -----"
+    print(header, flush=True)
+    if elided:
+        print(f"  ... {elided} earlier lines in {log_path.name} (job artifact)", flush=True)
+    print("\n".join(shown), flush=True)
+
+
 def _run_shard(
     sb: Sandbox,
     *,
@@ -605,15 +627,23 @@ def _run_shard(
     model: str,
     cases: list[str] | None,
     step_ids: str,
-    capture: bool,
+    log_path: Path | None,
 ) -> int:
     """Run steps 1-3 (workspace, execute, collect) for one shard's cases.
 
     Returns execute.py's exit code, or 1 if the workspace step failed outright.
 
-    ``capture`` is on whenever more than one shard is running: several shards
+    ``log_path`` is set whenever more than one shard is running: several shards
     streaming into the same job log interleaves them line by line and the
-    result is unreadable. With one shard the output streams exactly as before.
+    result is unreadable, so each writes its own file instead. With one shard
+    it is None and the output streams to the job log exactly as before.
+
+    A file rather than a buffer because the output is only worth having when
+    something goes wrong, and the things that go wrong on a long sharded run —
+    the job timeout, a quota storm, an OOM — kill the process before a buffer
+    is ever printed. The file is under ``eval-results/``, which the job
+    artifacts with ``when: always``, so a killed run still ships what each
+    shard managed to say.
     """
     label = f"[{sb.name}]"
     case_note = f" ({len(cases)} cases)" if cases else ""
@@ -653,22 +683,20 @@ def _run_shard(
     # error, because it reads as if it selected something. Note that --model
     # reaches models.skill only — subagent and judge resolve from the config
     # — so the CI before_script patches all three rather than relying on it.
-    exec_result = sb.exec_in_workdir(
-        sandbox_workdir,
+    execute_cmd = (
         f"python3 {scripts}/execute.py "
         f"--config {config} "
         f"--workspace {workspace_path} "
         f"--model {model} "
         f"--run-id {run_id} "
-        f"--output {output_dir}",
-        capture=capture,
-        check=False,
+        f"--output {output_dir}"
     )
-    rc = exec_result.returncode
-    if capture:
-        for stream in (exec_result.stdout, exec_result.stderr):
-            if stream:
-                print(f"----- {label} execute.py output -----\n{stream}", flush=True)
+    if log_path is None:
+        rc = sb.exec_in_workdir(sandbox_workdir, execute_cmd, check=False).returncode
+    else:
+        print(f"  {label} streaming execute.py output to {log_path.name}", flush=True)
+        rc = sb.exec_to_file(sandbox_workdir, execute_cmd, log_path)
+        _echo_log_tail(label, log_path)
     if rc != 0:
         print(f"WARNING: {label} execute.py exited with code {rc}", flush=True)
 
@@ -677,7 +705,7 @@ def _run_shard(
         sandbox_workdir,
         f"python3 {scripts}/collect.py "
         f"--config {config} --workspace {workspace_path} --output {output_dir}",
-        capture=capture,
+        capture=log_path is not None,
         check=False,
     )
     return rc
@@ -862,12 +890,16 @@ def run_eval(
     print(f"--- Provisioning {width} sandbox(es) ---", flush=True)
     provision_started = time.monotonic()
     disk_before = _free_disk_gb()
+    deltas: list[float] = []
     try:
         for sb in sandboxes:
+            before = _free_disk_gb()
             elapsed = sb.provision(image=image, workdir=workdir)
+            free = _free_disk_gb()
+            deltas.append(before - free)
             print(
                 f"  [{sb.name}] created and uploaded in {elapsed:.0f}s "
-                f"(free disk {_free_disk_gb():.1f} GB)",
+                f"(+{deltas[-1]:.1f} GB, {free:.1f} GB free)",
                 flush=True,
             )
             _trust_workspace(sb, sandbox_workdir)
@@ -886,10 +918,24 @@ def run_eval(
     disk_after = _free_disk_gb()
     print(
         f"  Provisioning total: {time.monotonic() - provision_started:.0f}s, "
-        f"disk {disk_before:.1f} -> {disk_after:.1f} GB free "
-        f"({(disk_before - disk_after) / max(width, 1):.1f} GB per sandbox)",
+        f"disk {disk_before:.1f} -> {disk_after:.1f} GB free",
         flush=True,
     )
+    # First-vs-marginal, not an average. Under vfs the first sandbox pays for
+    # unpacking every image layer into the store — measured at 22.5 GB against
+    # a ~2 GB image, because vfs duplicates the whole filesystem per layer —
+    # while each one after it only adds its own writable layer and workspace
+    # copy, measured at 2.1 GB. Averaging the two overstates the marginal cost
+    # about sixfold, which is the number that decides how wide this can go.
+    if len(deltas) > 1:
+        marginal = sum(deltas[1:]) / len(deltas[1:])
+        headroom = int(disk_after / marginal) if marginal > 0 else 0
+        print(
+            f"  Disk: first sandbox {deltas[0]:.1f} GB, "
+            f"each additional {marginal:.1f} GB "
+            f"(~{headroom} more would fit in {disk_after:.0f} GB)",
+            flush=True,
+        )
 
     rc = 0
     verdict: str | None = None
@@ -907,9 +953,11 @@ def run_eval(
                 model=model,
                 cases=case_groups[0],
                 step_ids=step_ids,
-                capture=False,
+                log_path=None,
             )
         else:
+            shard_log_dir = Path(workdir) / "eval-results"
+            print(f"  Per-shard logs: {shard_log_dir}/shard-*.log (job artifact)", flush=True)
             with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
                 futures = [
                     pool.submit(
@@ -923,7 +971,7 @@ def run_eval(
                         model=model,
                         cases=group,
                         step_ids=step_ids,
-                        capture=True,
+                        log_path=shard_log_dir / f"shard-{sb.name}.log",
                     )
                     for sb, group in zip(sandboxes, case_groups, strict=True)
                 ]

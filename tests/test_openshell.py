@@ -190,3 +190,73 @@ class TestWriteEnvScript:
         import os
 
         assert not os.path.exists(paths[0])
+
+
+class TestExecToFile:
+    """A sharded run's output is only worth having when something goes wrong,
+    and the things that go wrong kill the process before a buffer is printed."""
+
+    def test_child_writes_the_file_directly(self, tmp_path, monkeypatch):
+        """Not parent-side buffering: a killed shard has to leave behind
+        whatever it managed to print."""
+        log = tmp_path / "shard-ci-1.log"
+        captured = {}
+
+        class _Proc:
+            def wait(self):
+                return 0
+
+        def fake_popen(args, stdout=None, stderr=None):
+            captured["args"] = list(args)
+            captured["stdout_is_file"] = hasattr(stdout, "write")
+            captured["stderr"] = stderr
+            stdout.write("live output\n")
+            return _Proc()
+
+        monkeypatch.setattr(openshell.subprocess, "Popen", fake_popen)
+
+        rc = Sandbox("ci-1").exec_to_file("/sandbox/workspace", "python3 x.py", log)
+
+        assert rc == 0
+        assert captured["stdout_is_file"]
+        assert captured["stderr"] is subprocess.STDOUT
+        assert log.read_text() == "live output\n"
+
+    def test_carries_the_sandbox_name_and_env(self, tmp_path, monkeypatch):
+        captured = {}
+
+        class _Proc:
+            def wait(self):
+                return 0
+
+        monkeypatch.setattr(
+            openshell.subprocess,
+            "Popen",
+            lambda args, **kw: captured.update(args=list(args)) or _Proc(),
+        )
+
+        Sandbox("ci-7").exec_to_file("/sandbox/workspace", "run", tmp_path / "l.log")
+
+        assert "ci-7" in captured["args"]
+        assert openshell.ENV_SCRIPT in captured["args"][-1]
+
+    def test_returns_the_exit_code(self, tmp_path, monkeypatch):
+        class _Proc:
+            def wait(self):
+                return 3
+
+        monkeypatch.setattr(openshell.subprocess, "Popen", lambda args, **kw: _Proc())
+
+        assert Sandbox("ci").exec_to_file("/w", "cmd", tmp_path / "l.log") == 3
+
+    def test_creates_the_log_directory(self, tmp_path, monkeypatch):
+        class _Proc:
+            def wait(self):
+                return 0
+
+        monkeypatch.setattr(openshell.subprocess, "Popen", lambda args, **kw: _Proc())
+        log = tmp_path / "eval-results" / "shard-ci.log"
+
+        Sandbox("ci").exec_to_file("/w", "cmd", log)
+
+        assert log.is_file()

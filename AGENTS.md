@@ -244,6 +244,22 @@ throughout. It is the runner:
 Provisioning is serial on purpose: parallel creates contend on the same disk
 under vfs, and one-at-a-time is what makes the per-sandbox timing readable.
 
+**Read the disk numbers as first-vs-marginal, never as an average.** Measured
+on the small runner in job 16095776846: the first sandbox cost **22.5 GB** and
+the second **2.1 GB**, against 305 GB free. The first pays for unpacking every
+image layer into the store — vfs duplicates the whole filesystem per layer, so
+a ~2 GB image lands as ~22 GB — and each one after adds only its writable layer
+plus the workspace copy. An average of the two overstates the marginal cost
+about sixfold. Provisioning prints both, plus how many more sandboxes would fit.
+On those numbers 12 shards is ~46 GB, so **disk is not what limits the width
+here** — Vertex concurrency is, at roughly 5 in-flight calls per case.
+
+Each shard streams execute.py to `eval-results/shard-<name>.log` rather than
+buffering, and the job artifacts that directory with `when: always`. This is
+not tidiness: a run long enough to need sharding is the run most likely to be
+killed by the job timeout or a quota storm, and a buffer is lost when the
+process dies. The job log gets the last 40 lines per shard when it finishes.
+
 `SHARDS=1` (the default) takes the same code path with one sandbox named `ci`,
 which is the name agentic-ci would have used — so the unsharded run is the run
 it always was.

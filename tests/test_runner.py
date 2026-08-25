@@ -723,3 +723,56 @@ class TestRunEvalWiring:
         source = inspect.getsource(runner.run_eval)
 
         assert "_warn_if_no_summary(primary, sandbox_workdir)" in source
+
+
+class TestEchoLogTail:
+    """A sharded run is silent while it works, so the tail is the only thing
+    the job log gets when a shard finishes."""
+
+    def test_prints_the_tail(self, tmp_path, capsys):
+        log = tmp_path / "shard-ci-1.log"
+        log.write_text("\n".join(f"line {i}" for i in range(100)))
+
+        runner._echo_log_tail("[ci-1]", log)
+
+        out = capsys.readouterr().out
+        assert "line 99" in out
+        assert "line 0" not in out
+
+    def test_says_how_much_was_elided(self, tmp_path, capsys):
+        """Otherwise the tail reads as the whole output and a failure earlier
+        in the run looks like it never happened."""
+        log = tmp_path / "shard-ci-1.log"
+        log.write_text("\n".join(f"line {i}" for i in range(100)))
+
+        runner._echo_log_tail("[ci-1]", log)
+
+        out = capsys.readouterr().out
+        assert f"{100 - runner._LOG_TAIL_LINES} earlier lines" in out
+        assert "shard-ci-1.log" in out
+
+    def test_short_log_is_printed_whole(self, tmp_path, capsys):
+        log = tmp_path / "shard-ci.log"
+        log.write_text("only line\n")
+
+        runner._echo_log_tail("[ci]", log)
+
+        out = capsys.readouterr().out
+        assert "only line" in out
+        assert "earlier lines" not in out
+
+    def test_unreadable_log_is_reported_not_raised(self, tmp_path, capsys):
+        """The shard already ran; a missing log must not lose its exit code."""
+        runner._echo_log_tail("[ci-2]", tmp_path / "never-written.log")
+
+        assert "could not read" in capsys.readouterr().out
+
+    def test_undecodable_bytes_do_not_crash(self, tmp_path, capsys):
+        """Agent output is arbitrary bytes, and a stray one must not take the
+        whole run down at the last step."""
+        log = tmp_path / "shard-ci.log"
+        log.write_bytes(b"before \xff\xfe after\n")
+
+        runner._echo_log_tail("[ci]", log)
+
+        assert "after" in capsys.readouterr().out
