@@ -100,7 +100,10 @@ class TestMergeRunResults:
         "cost_usd": 3.0,
         "num_turns": 10,
         "num_cases": 1,
-        "per_case": [{"case_id": "a"}],
+        # A MAPPING of case_id -> record, matching execute.py's `case_results`
+        # and score.py's `meta["per_case"].get(case_id)`. This shape is the
+        # contract; getting it wrong errored every judge in job 16096386032.
+        "per_case": {"a": {"exit_code": 0}},
         "model": "claude-opus-4-6",
         "token_usage": {"input": 100, "output": 50},
         "exit_code": 0,
@@ -122,12 +125,40 @@ class TestMergeRunResults:
         merged = merge_run_results([self.BASE, self._other(wall_clock_s=300.0)])
         assert merged["wall_clock_s"] == 300.0
 
-    def test_per_case_concatenates_and_num_cases_is_recounted(self):
+    def test_per_case_unions_and_num_cases_is_recounted(self):
         merged = merge_run_results(
-            [self.BASE, self._other(per_case=[{"case_id": "b"}, {"case_id": "c"}], num_cases=99)]
+            [
+                self.BASE,
+                self._other(per_case={"b": {"exit_code": 0}, "c": {"exit_code": 1}}, num_cases=99),
+            ]
         )
-        assert [c["case_id"] for c in merged["per_case"]] == ["a", "b", "c"]
+        assert sorted(merged["per_case"]) == ["a", "b", "c"]
         assert merged["num_cases"] == 3
+
+    def test_per_case_stays_a_mapping_score_py_can_index(self):
+        """The regression that errored all 24 judges: score.py does
+        `meta["per_case"].get(case_id)`, so a list here raises
+        'list' object has no attribute 'get' for every case."""
+        merged = merge_run_results([self.BASE, self._other(per_case={"b": {"exit_code": 2}})])
+
+        assert isinstance(merged["per_case"], dict)
+        assert merged["per_case"].get("b") == {"exit_code": 2}
+        assert merged["per_case"].get("missing", {}) == {}
+
+    def test_per_case_records_survive_intact(self):
+        """The per-case metrics score.py reads back — exit_code, duration_s,
+        cost_usd, token_usage — must come through unchanged."""
+        record = {"exit_code": 0, "duration_s": 12.5, "cost_usd": 1.25, "num_turns": 7}
+        merged = merge_run_results([self._other(per_case={"z": record})])
+
+        assert merged["per_case"]["z"] == record
+
+    def test_a_shard_with_a_malformed_per_case_is_skipped(self):
+        """Defensive against exactly the bug that caused this: a non-mapping
+        must not silently become the merged value."""
+        merged = merge_run_results([self.BASE, self._other(per_case=["not", "a", "mapping"])])
+
+        assert merged["per_case"] == {"a": {"exit_code": 0}}
 
     def test_token_usage_sums_per_key(self):
         merged = merge_run_results([self.BASE, self._other(token_usage={"input": 5, "cache": 7})])
@@ -164,7 +195,7 @@ class TestMergeRunResults:
         assert merge_run_results([]) == {}
 
     def test_missing_numeric_field_does_not_crash(self):
-        merged = merge_run_results([{"per_case": [{"case_id": "a"}]}])
+        merged = merge_run_results([{"per_case": {"a": {}}}])
         assert merged["cost_usd"] is None
         assert merged["num_cases"] == 1
 

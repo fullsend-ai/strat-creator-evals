@@ -104,9 +104,10 @@ def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
 def merge_run_results(shard_results: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Combine per-shard ``run_result.json`` payloads into one.
 
-    Costs, durations, turns and token counts add up. ``per_case`` concatenates
-    and ``num_cases`` is recounted from it rather than summed, so a shard whose
-    count disagrees with its own case list cannot corrupt the total.
+    Costs, durations, turns and token counts add up. ``per_case`` is a mapping
+    of case_id to record, so shards union into it, and ``num_cases`` is
+    recounted from that rather than summed — a shard whose own count disagrees
+    with its case list cannot corrupt the total.
 
     ``wall_clock_s`` is the **maximum**, not the sum: the shards ran
     concurrently, so summing would report the serial time the sharding exists
@@ -128,9 +129,17 @@ def merge_run_results(shard_results: Sequence[dict[str, Any]]) -> dict[str, Any]
     wall_clocks = _numbers(live, "wall_clock_s")
     merged["wall_clock_s"] = max(wall_clocks) if wall_clocks else None
 
-    per_case: list[Any] = []
+    # per_case is a MAPPING of case_id -> record, not a list. execute.py builds
+    # it as `case_results = {}` keyed by case id, and score.py reads it as
+    # `meta.get("per_case", {}).get(case_id, {})`. Merging it as a list turned
+    # every lookup into `'list' object has no attribute 'get'` and errored all
+    # 24 judges in job 16096386032 — on a run that still reported success,
+    # because this job deliberately does not re-raise the eval's exit code.
+    per_case: dict[str, Any] = {}
     for result in live:
-        per_case.extend(result.get("per_case") or [])
+        entries = result.get("per_case")
+        if isinstance(entries, dict):
+            per_case.update(entries)
     merged["per_case"] = per_case
     merged["num_cases"] = len(per_case)
 
