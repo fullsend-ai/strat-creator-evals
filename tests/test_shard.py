@@ -8,6 +8,7 @@ from strat_creator_eval.shard import (
     load_run_result,
     merge_case_dirs,
     merge_run_results,
+    plan_shards,
     split_cases,
 )
 
@@ -181,3 +182,50 @@ class TestLoadRunResult:
         tmp_path.mkdir(parents=True, exist_ok=True)
         (tmp_path / "run_result.json").write_text("{not json")
         assert load_run_result(tmp_path) == {}
+
+
+class TestPlanShards:
+    """The single place the sandbox count is decided, so the awkward cases are
+    decided once rather than at each call site."""
+
+    def test_caps_at_one_case_per_sandbox(self):
+        """More shards than cases must not provision idle sandboxes — each one
+        costs disk and a create under vfs."""
+        groups = plan_shards(["a", "b", "c"], 12)
+        assert groups == [["a"], ["b"], ["c"]]
+
+    def test_quick_mode_lands_on_the_cap(self):
+        """Quick mode is one case, so --quick --shards 12 is one sandbox. No
+        special case needed anywhere else."""
+        assert plan_shards(["only-case"], 12) == [["only-case"]]
+
+    def test_full_split_when_cases_exceed_shards(self):
+        groups = plan_shards([f"c{i}" for i in range(24)], 12)
+        assert len(groups) == 12
+        assert all(len(g) == 2 for g in groups)
+        assert sorted(c for g in groups for c in g) == sorted(f"c{i}" for i in range(24))
+
+    def test_none_means_every_case_and_stays_one_sandbox(self):
+        """None is the harness's own "all cases" default — the names were never
+        enumerated, so there is nothing here to split."""
+        assert plan_shards(None, 12) == [None]
+
+    def test_empty_list_is_also_one_sandbox(self):
+        """And never an empty plan: the caller indexes [0] for the primary."""
+        assert plan_shards([], 12) == [None]
+
+    def test_single_shard_keeps_the_whole_list(self):
+        assert plan_shards(["a", "b"], 1) == [["a", "b"]]
+
+    def test_single_shard_with_none(self):
+        assert plan_shards(None, 1) == [None]
+
+    def test_never_returns_an_empty_plan(self):
+        """width 0 would leave sandboxes[0] with nothing to index."""
+        for cases in (None, [], ["a"], ["a", "b"]):
+            for shards in (1, 2, 12):
+                assert len(plan_shards(cases, shards)) >= 1
+
+    def test_rejects_zero_shards(self):
+        with pytest.raises(ValueError, match="shards must be"):
+            plan_shards(["a"], 0)

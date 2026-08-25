@@ -157,8 +157,14 @@ def main(argv: list[str] | None = None) -> int:
     # sandbox is told its subset via workspace.py --cases. Without a shard the
     # list stays None, which the harness reads as "every case" — the existing
     # behaviour, left untouched.
-    if args.shards > 1 and cases is None:
-        cases = _list_cases(args.workdir, config)
+    if args.shards > 1:
+        if cases is None:
+            cases = _list_cases(args.workdir, config)
+        # Checked on the resolved list, not on `is None`, so quick mode is
+        # covered too: quick discovery returns [] when the dataset is missing,
+        # and an empty list reaches workspace.py as no --cases at all, i.e.
+        # every case — a full 24-case run on one sandbox, from a command that
+        # asked for twelve. That is a timeout dressed up as a smoke test.
         if not cases:
             print(
                 "ERROR: --shards > 1 needs a built dataset to split, and none was "
@@ -166,7 +172,12 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        print(f"  Sharding {len(cases)} cases across {args.shards} sandboxes", flush=True)
+        # Report the width that will actually be used, not the one requested:
+        # fewer cases than shards caps at one case per sandbox.
+        print(
+            f"  Sharding {len(cases)} cases across {min(args.shards, len(cases))} sandboxes",
+            flush=True,
+        )
 
     if args.quick:
         if cases:

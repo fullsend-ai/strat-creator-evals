@@ -857,7 +857,7 @@ def run_eval(
 
     harness = create_harness("claude-code")
 
-    case_groups = shard_mod.split_cases(cases, shards) if (cases and shards > 1) else [cases]
+    case_groups = shard_mod.plan_shards(cases, shards)
     width = len(case_groups)
     if shards > 1 and width < shards:
         print(f"  NOTE: {shards} shards requested, {width} used (one per case)", flush=True)

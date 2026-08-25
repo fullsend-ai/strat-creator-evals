@@ -52,6 +52,31 @@ def split_cases(cases: Sequence[str], shards: int) -> list[list[str]]:
     return groups
 
 
+def plan_shards(cases: Sequence[str] | None, shards: int) -> list[list[str] | None]:
+    """Return one case group per sandbox to provision.
+
+    This is the single place the width is decided, so the awkward cases are
+    decided once:
+
+    - ``cases is None`` means "every case in the dataset" — the harness's own
+      default, where the names were never enumerated. There is nothing to
+      split, so it stays one sandbox whatever was asked for.
+    - More shards than cases caps at one case per sandbox. A sandbox with no
+      cases is provisioning cost and disk for no work.
+    - Quick mode needs no special handling: it resolves to one case, so it
+      lands on the cap above and runs in a single sandbox.
+
+    Never returns an empty list, so the caller always has a primary sandbox to
+    score in — ``split_cases([], n)`` returns ``[]``, and reaching that would
+    leave ``sandboxes[0]`` with nothing to index.
+    """
+    if shards < 1:
+        raise ValueError("shards must be >= 1")
+    if not cases or shards == 1:
+        return [list(cases) if cases else None]
+    return list(split_cases(cases, shards))
+
+
 def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
     """Copy every shard's ``cases/<case_id>`` into one run directory.
 

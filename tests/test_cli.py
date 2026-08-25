@@ -174,3 +174,90 @@ class TestMain:
         _make_workspace(tmp_path, cases=["RHAIRFE-1-a"])
         main(["--workdir", str(tmp_path), "--quick"])
         assert "effort" not in patched_run_eval
+
+
+class TestShardResolution:
+    """--shards has to resolve the case list here, because the split happens
+    host-side and each sandbox is told its subset via workspace.py --cases."""
+
+    @staticmethod
+    def _dataset(tmp_path, count):
+        (tmp_path / "eval").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "eval" / "eval.yaml").write_text(
+            "name: strat-creator-eval\ndataset:\n  path: dataset/cases\n"
+        )
+        cases = tmp_path / "eval" / "dataset" / "cases"
+        cases.mkdir(parents=True)
+        for i in range(count):
+            (cases / f"RHAISTRAT-{i:03d}").mkdir()
+        return tmp_path
+
+    def _run(self, monkeypatch, workdir, argv):
+        seen: dict = {}
+
+        def fake_run_eval(**kwargs):
+            seen.update(kwargs)
+            return 0
+
+        monkeypatch.setattr("strat_creator_eval.runner.run_eval", fake_run_eval)
+        rc = main(["--workdir", str(workdir), *argv])
+        return rc, seen
+
+    def test_shards_resolves_the_full_case_list(self, tmp_path, monkeypatch):
+        self._dataset(tmp_path, 24)
+
+        rc, seen = self._run(monkeypatch, tmp_path, ["--shards", "12"])
+
+        assert rc == 0
+        assert len(seen["cases"]) == 24
+        assert seen["shards"] == 12
+
+    def test_unsharded_leaves_cases_none(self, tmp_path, monkeypatch):
+        """None is the harness's "every case" default; enumerating would be a
+        behaviour change for the path that already works."""
+        self._dataset(tmp_path, 24)
+
+        _, seen = self._run(monkeypatch, tmp_path, [])
+
+        assert seen["cases"] is None
+        assert seen["shards"] == 1
+
+    def test_quick_mode_with_shards_still_passes_one_case(self, tmp_path, monkeypatch):
+        """--quick --shards 12 must not enumerate the full set behind the
+        user's back; plan_shards then caps the width at one sandbox."""
+        self._dataset(tmp_path, 24)
+
+        _, seen = self._run(monkeypatch, tmp_path, ["--quick", "--shards", "12"])
+
+        assert len(seen["cases"]) == 1
+
+    def test_shards_below_one_is_rejected(self, tmp_path, monkeypatch):
+        self._dataset(tmp_path, 4)
+
+        rc, seen = self._run(monkeypatch, tmp_path, ["--shards", "0"])
+
+        assert rc == 1
+        assert seen == {}
+
+    def test_shards_without_a_dataset_is_rejected(self, tmp_path, monkeypatch):
+        """Sharding with nothing to split reaches workspace.py as no --cases at
+        all, i.e. every case on one sandbox — a full run from a command that
+        asked for twelve."""
+        (tmp_path / "eval").mkdir()
+        (tmp_path / "eval" / "eval.yaml").write_text("name: strat-creator-eval\n")
+
+        rc, seen = self._run(monkeypatch, tmp_path, ["--shards", "12"])
+
+        assert rc == 1
+        assert seen == {}
+
+    def test_quick_mode_without_a_dataset_is_rejected_too(self, tmp_path, monkeypatch):
+        """The same hole reached through quick mode: discovery returns [], not
+        None, so a check on `is None` alone would let it through."""
+        (tmp_path / "eval").mkdir()
+        (tmp_path / "eval" / "eval.yaml").write_text("name: strat-creator-eval\n")
+
+        rc, seen = self._run(monkeypatch, tmp_path, ["--quick", "--shards", "12"])
+
+        assert rc == 1
+        assert seen == {}
