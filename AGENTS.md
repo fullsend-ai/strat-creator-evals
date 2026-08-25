@@ -196,17 +196,26 @@ Optional:
 ## Case-Level Sharding (`SHARDS`)
 
 A full 24-case run takes ~6.2h serialized at ~15.6 min/case, against a job
-`timeout` of 2h — so the full dataset does not fit in CI at any timeout without
-sharding.
+`timeout` of 2h30m — so the full dataset does not fit in CI at any sane timeout
+without sharding.
 `SHARDS=N` spreads the cases across N OpenShell sandboxes in the **same**
 runner, each running its own cases **one at a time**, then merges and scores
 once.
 
-**The default is 12**, measured rather than guessed. Job 16096386032 ran the
-full 24 cases as 12 x 2 on the small runner: 5.8 min provisioning, 39 min
-execution, 57 min end to end (~8.5 min of which was serial sandbox teardown,
-since fixed), 46 GB of 305 GB free, and no Vertex throttling at ~60 concurrent
-calls. Keep the `value:` in `.gitlab-ci.yml` in sync with the `${SHARDS:-12}`
+**The default is 12**, measured rather than guessed. The first green 12-wide
+run, job 16098404989, took **97 min end to end** on the small runner — 81% of
+the 2h30m budget:
+
+| Phase | |
+| --- | --- |
+| provisioning (12 sandboxes) | 5.8 min |
+| execution (2 cases per shard) | 40.6 min |
+| setup + merge + **scoring** + report + summary | ~50 min, over half of it scoring |
+| teardown (12 deletes, concurrent) | 51s |
+
+It used 46 GB of 306 GB free and hit no Vertex throttling at ~60 concurrent
+calls. Note that **scoring, not execution, is now the biggest single block** —
+see "Scoring Speed" below. Keep the `value:` in `.gitlab-ci.yml` in sync with the `${SHARDS:-12}`
 fallback in the same file — the form default only reliably reaches a `web` run,
 and an unset `SHARDS` would silently mean one sandbox, i.e. the 6.2h serial run
 the timeout cannot hold.

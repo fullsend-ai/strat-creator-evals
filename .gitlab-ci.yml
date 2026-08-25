@@ -144,14 +144,18 @@ strat-creator-eval:
   # 16096386032 took 57 min end to end, ~8.5 min of which was serial sandbox
   # teardown since fixed.
   #
-  # 2h is roughly 2.4x that measurement, but note what the measurement does
-  # NOT include: that run's judges all errored immediately, so no successful
-  # scoring pass over 24 merged cases has ever been timed. Scoring is 11
-  # judges with 3x sampling on three of them plus a samples: 3 agent judge,
-  # parallelized only to min(cases, cpu_count). If a green run lands close to
-  # this ceiling, that is the step that filled the gap — raise this before
-  # lowering SHARDS, not the other way round.
-  timeout: 2h
+  # That 57 min was measured on a run whose judges all errored in seconds, so
+  # it never included a scoring pass. The first green 12-wide run — job
+  # 16098404989 — took 97 min, 81% of a 2h budget: 5.8 min provisioning,
+  # 40.6 min execution, 51s teardown, and ~50 min of setup + merge + scoring +
+  # report + summary, over half of which was scoring. Scoring is 11 judges
+  # with 3x sampling on three of them plus a samples: 3 agent judge, and
+  # score.py parallelizes it only to min(cases, cpu_count).
+  #
+  # So 2h30m, not 2h: ~1.5x the one green run we have, for a step whose
+  # variance nobody has measured yet. Raise this before lowering SHARDS, not
+  # the other way round.
+  timeout: 2h30m
   # Pinned by digest, = tag 0.3.35, which pins supervisor v0.0.95-rhaiv.0.
   # `:latest` on this repo is a per-commit CI build of openshell's main, not a
   # release channel, so it moves without warning. On 2026-08-11 21:37 UTC it
