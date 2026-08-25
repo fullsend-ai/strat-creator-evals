@@ -277,6 +277,42 @@ process dies. The job log gets the last 40 lines per shard when it finishes.
 which is the name agentic-ci would have used — so the unsharded run is the run
 it always was.
 
+## Scoring Speed
+
+`score.py` scores cases concurrently, bounded at
+`min(len(case_dirs), os.cpu_count() or 4)` with no override. Step 4 prints the
+resulting width and how long scoring took, because neither is predictable from
+the config:
+
+```
+scoring width: 12 of 24 cases at a time, sandbox reports 12 CPUs — CPU count is the cap, not the case count
+Scoring took 812s
+```
+
+`os.cpu_count()` reports the host's cores rather than any cgroup limit, so the
+width depends on the machine the runner landed on, not on the runner tag alone.
+
+**Read the two lines together.** If the width already equals the case count,
+case-level parallelism is not the bottleneck and there is nothing to gain from
+a bigger box — the serial work inside each case is what costs: `score_cases`
+runs judges sequentially per case, and a sampled judge runs its samples
+sequentially, so `architecture_score` alone is up to its 420s timeout three
+times over.
+
+**Levers that need no harness change**, in the order worth trying:
+
+1. A runner with more cores, if and only if the width line says the CPU count
+   is the cap.
+1. `score.py judges --samples 1` for a cheap run. It is a real trade, not a
+   free win: `samples: 3` on the stochastic judges is variance reduction, so a
+   1-sample run is faster and noisier and should not be compared against a
+   3-sample baseline.
+
+Raising the case-level bound itself needs an upstream change to `score.py` —
+the bound is on the wrong axis, since a judge call is almost entirely time
+spent waiting on Vertex rather than on this box. Worth proposing once the
+measurements above say it is the binding constraint.
+
 ## Commands
 
 - `make sync` — Install/update dependencies (`uv sync`)

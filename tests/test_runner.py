@@ -839,19 +839,21 @@ class TestReportScoringWidth:
     """score.py caps parallelism at min(cases, cpu_count) with no override, so
     the CPU count is what decides whether scoring is 24-wide or 4-wide."""
 
-    def test_reports_the_cpu_bound_when_it_is_the_cap(self, capsys):
+    def test_flags_the_cpu_count_when_it_is_the_cap(self, capsys):
         runner._report_scoring_width(_RecordingSandbox(stdout="4\n"), 24)
 
         out = capsys.readouterr().out
         assert "4 of 24 cases at a time" in out
-        assert "CPU-bound cap" in out
+        assert "CPU count is the cap" in out
 
-    def test_no_cap_note_when_cpus_exceed_cases(self, capsys):
+    def test_no_cap_note_when_every_case_runs_at_once(self, capsys):
+        """Then the bottleneck is the serial work inside each case, and the
+        note would point at the wrong thing."""
         runner._report_scoring_width(_RecordingSandbox(stdout="32\n"), 24)
 
         out = capsys.readouterr().out
         assert "24 of 24 cases at a time" in out
-        assert "CPU-bound cap" not in out
+        assert "CPU count is the cap" not in out
 
     def test_unreadable_cpu_count_is_reported_not_raised(self, capsys):
         """A diagnostic must never be why a finished eval fails."""

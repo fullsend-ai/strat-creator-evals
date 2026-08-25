@@ -639,20 +639,19 @@ def _echo_log_tail(label: str, log_path: Path) -> None:
 
 
 def _report_scoring_width(sb: Sandbox, case_count: int) -> None:
-    """Say how wide score.py will actually run, and why that may be the cap.
+    """Say how wide score.py will run, and whether the CPU count is the cap.
 
     score.py sets ``parallelism = min(len(case_dirs), os.cpu_count() or 4)``
-    and has no flag to override it. Judge work is almost entirely waiting on
-    LLM API calls, so bounding it by CPU count is the wrong axis — on a small
-    runner that can mean scoring 24 cases four at a time. Within a case it is
-    stricter still: judges run in sequence, and a sampled judge runs its
-    samples in sequence, so the architecture agent judge alone is up to its
-    420s timeout three times over.
+    with no override, so this is a read-only diagnostic rather than a knob.
+    It is worth printing because the bound is on the wrong axis — a judge call
+    is almost entirely time spent waiting on Vertex, not on this box — and
+    because ``os.cpu_count()`` reports the host's cores rather than any cgroup
+    limit, so the number is not predictable from the runner size alone.
 
-    Printed rather than fixed because the fix is upstream, and printed at all
-    because the number decides whether it is worth making: if the sandbox sees
-    plenty of CPUs, scoring is already case-wide and the serial depth inside
-    each case is the whole story.
+    Read it together with the "Scoring took" line below: if the width already
+    equals the case count, case-level parallelism is not the bottleneck and
+    the serial work inside each case is (judges run in sequence, and a sampled
+    judge runs its samples in sequence).
     """
     result = sb.exec_raw(
         ["bash", "-c", "python3 -c 'import os; print(os.cpu_count())'"],
@@ -665,7 +664,7 @@ def _report_scoring_width(sb: Sandbox, case_count: int) -> None:
         return
     cpus = int(reported)
     width = min(case_count, cpus) if case_count else cpus
-    note = " (CPU-bound cap, not case count)" if cpus < case_count else ""
+    note = " — CPU count is the cap, not the case count" if cpus < case_count else ""
     print(
         f"  scoring width: {width} of {case_count} cases at a time, "
         f"sandbox reports {cpus} CPUs{note}",
@@ -1060,7 +1059,9 @@ def run_eval(
         )
         _allow_python_network(primary)
         score_cmd = f"python3 {scripts}/score.py judges --run-id {run_id} --config {config}"
+        score_started = time.monotonic()
         primary.exec_in_workdir(sandbox_workdir, score_cmd, check=False)
+        print(f"  Scoring took {time.monotonic() - score_started:.0f}s", flush=True)
         # score.py can exit 0 with every LLM judge erroring, so this is
         # unconditional — a judge that lost egress is otherwise silent.
         _report_policy_denials(primary)
