@@ -195,11 +195,23 @@ Optional:
 
 ## Case-Level Sharding (`SHARDS`)
 
-A full 24-case run takes ~6h serialized at ~15.6 min/case, against a job
-`timeout` of 2h30m — so the full dataset does not fit in CI at all today.
+A full 24-case run takes ~6.2h serialized at ~15.6 min/case, against a job
+`timeout` of 2h30m — so the full dataset did not fit in CI at all before this.
 `SHARDS=N` spreads the cases across N OpenShell sandboxes in the **same**
 runner, each running its own cases **one at a time**, then merges and scores
 once.
+
+**The default is 12**, measured rather than guessed. Job 16096386032 ran the
+full 24 cases as 12 x 2 on the small runner: 5.8 min provisioning, 39 min
+execution, 57 min end to end (~8.5 min of which was serial sandbox teardown,
+since fixed), 46 GB of 305 GB free, and no Vertex throttling at ~60 concurrent
+calls. Keep the `value:` in `.gitlab-ci.yml` in sync with the `${SHARDS:-12}`
+fallback in the same file — the form default only reliably reaches a `web` run,
+and an unset `SHARDS` would silently mean one sandbox, i.e. the 6.2h serial run
+the timeout cannot hold.
+
+Quick mode needs no special handling: it resolves to one case, `plan_shards`
+caps the width at one sandbox per case, and it costs exactly what it did before.
 
 **One case at a time per sandbox is load-bearing, not conservatism.**
 `strategy-review/SKILL.md` opens with `rm -rf /tmp/strat-assess/review`, a

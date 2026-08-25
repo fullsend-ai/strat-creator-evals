@@ -77,10 +77,18 @@ variables:
   # the vfs driver here (no copy-on-write), so every sandbox is a full copy of
   # the image plus the workspace; the runner logs free disk per sandbox so a
   # width that does not fit is visible rather than fatal. Raise deliberately.
+  # 12 is measured, not guessed: job 16096386032 ran the full 24 cases as
+  # 12 x 2 in 39 min of execution against ~6.2 h serialized, on the small
+  # runner, using 46 GB of 305 GB free and never throttling Vertex. Fewer
+  # cases than shards caps at one case per sandbox, so QUICK_MODE stays a
+  # single sandbox and costs nothing extra.
+  #
+  # Keep this in sync with the ${SHARDS:-12} fallback in the script below,
+  # which covers a pipeline source that does not receive the form default.
   SHARDS:
-    value: "1"
+    value: "12"
     description: >-
-      Number of OpenShell sandboxes to spread the cases across. Default: 1
+      Number of OpenShell sandboxes to spread the cases across. Default: 12
   QUICK_MODE:
     value: "false"
     options:
@@ -129,11 +137,12 @@ python-tests:
 #                                        project for CI_JOB_TOKEN.
 strat-creator-eval:
   stage: eval
-  # Matches rfe-creator. Note that a strat case is much heavier — two opus steps
-  # (review forks a scorer plus four prose reviewers) on top of a grounded agent
-  # judge at samples: 3 — and the first real run measured ~15.6 min for a single
-  # case, so this budget covers roughly 9 of the ~24 cases. Use QUICK_MODE for
-  # smoke runs; raise this before attempting a full sweep.
+  # A strat case is heavy — two opus steps (review forks a scorer plus four
+  # prose reviewers) on top of a grounded agent judge at samples: 3 — and one
+  # case measured ~15.6 min, so all 24 in series is ~6.2 h and would not fit
+  # here. SHARDS is what makes them fit: the 12-wide run in job 16096386032
+  # took 57 min end to end, and ~8.5 min of that was serial sandbox teardown
+  # since fixed. Raise this before lowering SHARDS, not the other way round.
   timeout: 2h30m
   # Pinned by digest, = tag 0.3.35, which pins supervisor v0.0.95-rhaiv.0.
   # `:latest` on this repo is a per-commit CI build of openshell's main, not a
@@ -378,9 +387,11 @@ strat-creator-eval:
       if [ "${QUICK_MODE}" = "true" ]; then
         STRAT_EVAL_ARGS+=(--quick)
       fi
-      if [ -n "${SHARDS}" ] && [ "${SHARDS}" != "1" ]; then
-        STRAT_EVAL_ARGS+=(--shards "${SHARDS}")
-      fi
+      # Always passed, with a fallback matching the variables block above. The
+      # form default only reliably reaches a `web` run, and an unset SHARDS
+      # here would silently mean one sandbox — i.e. the full 24 cases in
+      # series, which does not fit the job timeout.
+      STRAT_EVAL_ARGS+=(--shards "${SHARDS:-12}")
 
       # Record the exit code instead of letting it abort the script. The posting
       # steps below are part of THIS job, so an aborting script skips them — and
