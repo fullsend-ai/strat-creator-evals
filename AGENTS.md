@@ -196,7 +196,8 @@ Optional:
 ## Case-Level Sharding (`SHARDS`)
 
 A full 24-case run takes ~6.2h serialized at ~15.6 min/case, against a job
-`timeout` of 2h30m — so the full dataset did not fit in CI at all before this.
+`timeout` of 2h — so the full dataset does not fit in CI at any timeout without
+sharding.
 `SHARDS=N` spreads the cases across N OpenShell sandboxes in the **same**
 runner, each running its own cases **one at a time**, then merges and scores
 once.

@@ -140,10 +140,18 @@ strat-creator-eval:
   # A strat case is heavy — two opus steps (review forks a scorer plus four
   # prose reviewers) on top of a grounded agent judge at samples: 3 — and one
   # case measured ~15.6 min, so all 24 in series is ~6.2 h and would not fit
-  # here. SHARDS is what makes them fit: the 12-wide run in job 16096386032
-  # took 57 min end to end, and ~8.5 min of that was serial sandbox teardown
-  # since fixed. Raise this before lowering SHARDS, not the other way round.
-  timeout: 2h30m
+  # here at any timeout. SHARDS is what makes them fit: the 12-wide run in job
+  # 16096386032 took 57 min end to end, ~8.5 min of which was serial sandbox
+  # teardown since fixed.
+  #
+  # 2h is roughly 2.4x that measurement, but note what the measurement does
+  # NOT include: that run's judges all errored immediately, so no successful
+  # scoring pass over 24 merged cases has ever been timed. Scoring is 11
+  # judges with 3x sampling on three of them plus a samples: 3 agent judge,
+  # parallelized only to min(cases, cpu_count). If a green run lands close to
+  # this ceiling, that is the step that filled the gap — raise this before
+  # lowering SHARDS, not the other way round.
+  timeout: 2h
   # Pinned by digest, = tag 0.3.35, which pins supervisor v0.0.95-rhaiv.0.
   # `:latest` on this repo is a per-commit CI build of openshell's main, not a
   # release channel, so it moves without warning. On 2026-08-11 21:37 UTC it
