@@ -290,41 +290,72 @@ class TestCollectExtraEnv:
         assert _collect_extra_env(verbose=False)["CI"] == "true"
 
 
+class _RecordingSandbox(runner.Sandbox):
+    """A real Sandbox whose subprocess layer is swapped for a recorder.
+
+    Subclassing rather than mocking keeps the argv construction under test —
+    the point of these tests is that the sandbox *name* reaches every command,
+    and a stub that never builds the argv could not show that.
+    """
+
+    def __init__(self, name="ci", stdout="", returncode=0, stderr=""):
+        super().__init__(name)
+        self.calls: list[list[str]] = []
+        self._stdout = stdout
+        self._returncode = returncode
+        self._stderr = stderr
+
+    def _record(self, args):
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, self._returncode, self._stdout, self._stderr)
+
+    def exec_raw(self, cmd, *, capture=False, check=True):
+        return self._record(
+            ["openshell", "sandbox", "exec", "--name", self.name, "--no-tty", "--", *cmd]
+        )
+
+    def exec_in_workdir(self, workdir, cmd, *, capture=False, check=True):
+        self.last_kwargs = {"capture": capture, "check": check}
+        return self._record(["openshell", "sandbox", "exec", "--name", self.name, cmd])
+
+
 class TestAllowPythonNetwork:
     """The supervisor matches /proc/<pid>/exe, not the symlink, so allowlisting
     /usr/bin/python3 alone denies every LLM judge call."""
 
     def _patch(self, monkeypatch, stdout="/usr/bin/python3.12\n", returncode=0, stderr=""):
-        calls = []
+        """Returns (sandbox, calls); calls sees both the sandbox exec and the
+        `openshell policy update`, which runner.py issues directly."""
+        sb = _RecordingSandbox(stdout=stdout, returncode=returncode, stderr=stderr)
 
         def fake_run(cmd, **kwargs):
-            calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+            sb.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         monkeypatch.setattr(runner.subprocess, "run", fake_run)
-        return calls
+        return sb, sb.calls
 
     def _binaries(self, policy_cmd):
         return [policy_cmd[i + 1] for i, a in enumerate(policy_cmd) if a == "--binary"]
 
     def test_allowlists_the_resolved_target(self, monkeypatch):
-        calls = self._patch(monkeypatch)
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch)
+        runner._allow_python_network(sb)
         assert "/usr/bin/python3.12" in self._binaries(calls[-1])
 
     def test_keeps_the_symlink_too(self, monkeypatch):
-        calls = self._patch(monkeypatch)
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch)
+        runner._allow_python_network(sb)
         assert "/usr/bin/python3" in self._binaries(calls[-1])
 
     def test_does_not_duplicate_when_not_a_symlink(self, monkeypatch):
-        calls = self._patch(monkeypatch, stdout="/usr/bin/python3\n")
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch, stdout="/usr/bin/python3\n")
+        runner._allow_python_network(sb)
         assert self._binaries(calls[-1]) == ["/usr/bin/python3"]
 
     def test_allowlists_every_versioned_interpreter(self, monkeypatch):
-        calls = self._patch(monkeypatch, stdout="/usr/bin/python3.12\n/usr/bin/python3.13\n")
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch, stdout="/usr/bin/python3.12\n/usr/bin/python3.13\n")
+        runner._allow_python_network(sb)
         assert self._binaries(calls[-1]) == [
             "/usr/bin/python3",
             "/usr/bin/python3.12",
@@ -333,30 +364,32 @@ class TestAllowPythonNetwork:
 
     def test_ignores_neighbours_the_glob_sweeps_up(self, monkeypatch):
         """ls /usr/bin/python3.[0-9]* also matches python3.12-config."""
-        calls = self._patch(monkeypatch, stdout="/usr/bin/python3.12\n/usr/bin/python3.12-config\n")
-        runner._allow_python_network()
+        sb, calls = self._patch(
+            monkeypatch, stdout="/usr/bin/python3.12\n/usr/bin/python3.12-config\n"
+        )
+        runner._allow_python_network(sb)
         assert self._binaries(calls[-1]) == ["/usr/bin/python3", "/usr/bin/python3.12"]
 
     def test_still_updates_when_resolution_fails(self, monkeypatch):
-        calls = self._patch(monkeypatch, stdout="", returncode=1)
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch, stdout="", returncode=1)
+        runner._allow_python_network(sb)
         assert self._binaries(calls[-1]) == ["/usr/bin/python3"]
 
     def test_warns_when_nothing_resolves(self, monkeypatch, capsys):
-        self._patch(monkeypatch, stdout="", stderr="no such thing")
-        runner._allow_python_network()
+        sb, _ = self._patch(monkeypatch, stdout="", stderr="no such thing")
+        runner._allow_python_network(sb)
         out = capsys.readouterr().out
         assert "could not resolve" in out
         assert "no such thing" in out
 
     def test_endpoints_scope_the_binary_grant(self, monkeypatch):
-        calls = self._patch(monkeypatch)
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch)
+        runner._allow_python_network(sb)
         assert "aiplatform.googleapis.com:443:read-write" in calls[-1]
 
     def test_resolves_through_bash(self, monkeypatch):
-        calls = self._patch(monkeypatch)
-        runner._allow_python_network()
+        sb, calls = self._patch(monkeypatch)
+        runner._allow_python_network(sb)
         assert calls[0][:2] == ["openshell", "sandbox"]
         assert calls[0][-3:-1] == ["bash", "-c"]
         assert "readlink -f /usr/bin/python3" in calls[0][-1]
@@ -392,38 +425,40 @@ class TestReportPolicyDenials:
         monkeypatch.setattr(runner.subprocess, "run", fake_run)
         return calls
 
+    SB = runner.Sandbox("ci")
+
     def test_does_not_stream(self, monkeypatch):
         """--tail streams live logs and would hang the job forever."""
         calls = self._patch(monkeypatch, "")
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         assert "--tail" not in calls[0]
 
     def test_bounds_the_window(self, monkeypatch):
         calls = self._patch(monkeypatch, "")
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         assert calls[0][:2] == ["openshell", "logs"]
         assert "-n" in calls[0]
 
     def test_prints_denials(self, monkeypatch, capsys):
         self._patch(monkeypatch, f"CONNECT github.com:443 allowed\n{self.DENIAL}\n")
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         out = capsys.readouterr().out
         assert "/usr/bin/python3" in out
         assert "aiplatform.googleapis.com:443" in out
 
     def test_omits_allowed_traffic(self, monkeypatch, capsys):
         self._patch(monkeypatch, f"CONNECT github.com:443 allowed\n{self.DENIAL}\n")
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         assert "github.com:443 allowed" not in capsys.readouterr().out
 
     def test_reports_none_on_a_clean_run(self, monkeypatch, capsys):
         self._patch(monkeypatch, "CONNECT github.com:443 allowed\n")
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         assert "policy denials: none" in capsys.readouterr().out
 
     def test_truncates_repeated_denials(self, monkeypatch, capsys):
         self._patch(monkeypatch, (self.DENIAL + "\n") * 40)
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         out = capsys.readouterr().out
         assert "policy denials: 40" in out
         assert f"... {40 - runner._MAX_DENIALS_SHOWN} more" in out
@@ -431,19 +466,19 @@ class TestReportPolicyDenials:
     def test_survives_an_unavailable_log(self, monkeypatch, capsys):
         """Non-fatal: a missing log must not fail an eval whose judges passed."""
         self._patch(monkeypatch, "", returncode=1)
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         assert "log unavailable" in capsys.readouterr().out
 
     def test_ignores_activity_summaries(self, monkeypatch, capsys):
         """ "denied" also appears inside denied_action_count, once every few
         seconds, all run long."""
         self._patch(monkeypatch, (self.SUMMARY + "\n") * 8)
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         assert "policy denials: none" in capsys.readouterr().out
 
     def test_counts_the_real_ocsf_record(self, monkeypatch, capsys):
         self._patch(monkeypatch, f"{self.SUMMARY}\n{self.OCSF_DENIAL}\n")
-        runner._report_policy_denials()
+        runner._report_policy_denials(self.SB)
         out = capsys.readouterr().out
         assert "policy denials: 1 " in out
         assert "/usr/bin/python3.12" in out
@@ -526,77 +561,114 @@ class TestPersistVerdict:
 
 
 class TestTeardown:
-    """`sandbox.download` runs with check=True and `backend.stop()` propagates
-    from `sandbox.delete()`, so a failure in either would otherwise lose the
-    verdict — the same loss verdict.json exists to prevent, from the other end.
+    """The download runs with check=True, so a failure in it would otherwise
+    lose the verdict — the same loss verdict.json exists to prevent, from the
+    other end. Deleting the sandboxes and stopping the gateway must happen even
+    then, or a failed download leaks containers onto the runner for the rest of
+    the job.
     """
 
     @staticmethod
-    def _backend():
-        class _Backend:
-            stopped = False
+    def _sandbox(name="ci", on_download=None):
+        class _Fake(runner.Sandbox):
+            def __init__(self):
+                super().__init__(name)
+                self.deleted = False
 
-            def stop(self):
-                self.stopped = True
+            def download(self, sandbox_path, local_dest, *, check=True):
+                if on_download is not None:
+                    return on_download()
+                return 0
 
-        return _Backend()
+            def delete(self):
+                self.deleted = True
 
-    def test_verdict_is_written_when_the_download_raises(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(
-            runner.sandbox,
-            "download",
-            lambda *a, **k: (_ for _ in ()).throw(
-                subprocess.CalledProcessError(1, "openshell sandbox download")
-            ),
+        return _Fake()
+
+    def _teardown(self, primary, others=(), workdir=".", verdict=None, details=()):
+        return _teardown(
+            primary, list(others), "/sandbox/workspace", workdir, verdict, list(details)
         )
 
+    def test_verdict_is_written_when_the_download_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(runner, "stop_host_services", lambda: None)
+
+        def _boom():
+            raise subprocess.CalledProcessError(1, "openshell sandbox download")
+
         with pytest.raises(subprocess.CalledProcessError):
-            _teardown(self._backend(), "/sandbox/workspace", str(tmp_path), "FAIL", ["x -> y"])
+            self._teardown(
+                self._sandbox(on_download=_boom),
+                workdir=str(tmp_path),
+                verdict="FAIL",
+                details=["x -> y"],
+            )
 
         data = json.loads((tmp_path / "eval-results" / "verdict.json").read_text())
         assert data == {"verdict": "FAIL", "details": ["x -> y"]}
 
-    def test_verdict_is_written_when_stop_raises(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(runner.sandbox, "download", lambda *a, **k: None)
-        backend = self._backend()
+    def test_verdict_is_written_when_stopping_raises(self, monkeypatch, tmp_path):
         monkeypatch.setattr(
-            backend, "stop", lambda: (_ for _ in ()).throw(RuntimeError("gateway gone"))
+            runner,
+            "stop_host_services",
+            lambda: (_ for _ in ()).throw(RuntimeError("gateway gone")),
         )
 
         with pytest.raises(RuntimeError):
-            _teardown(backend, "/sandbox/workspace", str(tmp_path), "PASS", [])
+            self._teardown(self._sandbox(), workdir=str(tmp_path), verdict="PASS")
 
         assert (tmp_path / "eval-results" / "verdict.json").exists()
 
     def test_the_failure_still_propagates(self, monkeypatch, tmp_path):
         """Persisting must not turn a broken teardown into a clean one."""
-        monkeypatch.setattr(
-            runner.sandbox,
-            "download",
-            lambda *a, **k: (_ for _ in ()).throw(OSError("no route to host")),
-        )
+        monkeypatch.setattr(runner, "stop_host_services", lambda: None)
+
+        def _boom():
+            raise OSError("no route to host")
 
         with pytest.raises(OSError, match="no route to host"):
-            _teardown(self._backend(), "/sandbox/workspace", str(tmp_path), "FAIL", [])
+            self._teardown(self._sandbox(on_download=_boom), workdir=str(tmp_path), verdict="FAIL")
 
     def test_the_download_lands_before_the_write(self, monkeypatch, tmp_path):
         """Ordering, not just presence: the download lands in this same
         directory, so a verdict written first is one it can replace."""
         order = []
-        monkeypatch.setattr(runner.sandbox, "download", lambda *a, **k: order.append("download"))
+        monkeypatch.setattr(runner, "stop_host_services", lambda: None)
         monkeypatch.setattr(runner, "_persist_verdict", lambda *a, **k: order.append("persist"))
+        primary = self._sandbox(on_download=lambda: order.append("download") or 0)
 
-        _teardown(self._backend(), "/sandbox/workspace", str(tmp_path), "PASS", [])
+        self._teardown(primary, workdir=str(tmp_path), verdict="PASS")
 
         assert order == ["download", "persist"]
 
-    def test_the_sandbox_is_stopped_on_the_happy_path(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(runner.sandbox, "download", lambda *a, **k: None)
-        backend = self._backend()
+    def test_every_sandbox_is_deleted_and_the_gateway_stopped(self, monkeypatch, tmp_path):
+        stopped = []
+        monkeypatch.setattr(runner, "stop_host_services", lambda: stopped.append(True))
+        primary = self._sandbox()
+        others = [self._sandbox("ci-1"), self._sandbox("ci-2")]
 
-        _teardown(backend, "/sandbox/workspace", str(tmp_path), None, [])
+        self._teardown(primary, others, workdir=str(tmp_path))
 
-        assert backend.stopped
+        assert primary.deleted
+        assert all(sb.deleted for sb in others)
+        assert stopped == [True]
+
+    def test_shards_are_deleted_even_when_the_download_fails(self, monkeypatch, tmp_path):
+        """A leaked container holds runner disk for the rest of the job, which
+        is exactly what a wide shard run cannot afford."""
+        monkeypatch.setattr(runner, "stop_host_services", lambda: None)
+
+        def _boom():
+            raise OSError("gone")
+
+        primary = self._sandbox(on_download=_boom)
+        others = [self._sandbox("ci-1")]
+
+        with pytest.raises(OSError):
+            self._teardown(primary, others, workdir=str(tmp_path))
+
+        assert others[0].deleted
+        assert primary.deleted
 
 
 class TestWarnIfNoSummary:
@@ -608,44 +680,27 @@ class TestWarnIfNoSummary:
     dataset.
     """
 
-    def test_warns_when_the_summary_is_missing(self, monkeypatch, capsys):
-        monkeypatch.setattr(
-            runner,
-            "_sandbox_exec",
-            lambda *a, **k: subprocess.CompletedProcess(args=[], returncode=1),
-        )
-
-        _warn_if_no_summary("/sandbox/workspace")
+    def test_warns_when_the_summary_is_missing(self, capsys):
+        _warn_if_no_summary(_RecordingSandbox(returncode=1), "/sandbox/workspace")
 
         out = capsys.readouterr().out
         assert "WARNING" in out
         assert "eval-results/summary.md" in out
 
-    def test_silent_when_the_summary_exists(self, monkeypatch, capsys):
+    def test_silent_when_the_summary_exists(self, capsys):
         """The common path. A warning on every run is one nobody reads."""
-        monkeypatch.setattr(
-            runner,
-            "_sandbox_exec",
-            lambda *a, **k: subprocess.CompletedProcess(args=[], returncode=0),
-        )
-
-        _warn_if_no_summary("/sandbox/workspace")
+        _warn_if_no_summary(_RecordingSandbox(returncode=0), "/sandbox/workspace")
 
         assert capsys.readouterr().out == ""
 
-    def test_the_probe_cannot_fail_the_run(self, monkeypatch):
+    def test_the_probe_cannot_fail_the_run(self):
         """check=False: a diagnostic that aborts a finished eval is worse than
         the silence it replaces."""
-        seen: dict = {}
+        sb = _RecordingSandbox(returncode=0)
 
-        def _fake(sandbox_workdir, cmd, **kwargs):
-            seen.update(kwargs)
-            return subprocess.CompletedProcess(args=[], returncode=0)
+        _warn_if_no_summary(sb, "/sandbox/workspace")
 
-        monkeypatch.setattr(runner, "_sandbox_exec", _fake)
-        _warn_if_no_summary("/sandbox/workspace")
-
-        assert seen["check"] is False
+        assert sb.last_kwargs["check"] is False
 
 
 class TestRunEvalWiring:
@@ -659,9 +714,12 @@ class TestRunEvalWiring:
     def test_teardown_is_the_finally(self):
         source = inspect.getsource(runner.run_eval)
 
-        assert "_teardown(backend, sandbox_workdir, workdir, verdict, verdict_details)" in source
+        assert (
+            "_teardown(primary, sandboxes[1:], sandbox_workdir, workdir, verdict, verdict_details)"
+            in source
+        )
 
     def test_the_summary_step_is_followed_by_the_check(self):
         source = inspect.getsource(runner.run_eval)
 
-        assert "_warn_if_no_summary(sandbox_workdir)" in source
+        assert "_warn_if_no_summary(primary, sandbox_workdir)" in source

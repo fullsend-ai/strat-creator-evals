@@ -1,0 +1,166 @@
+"""Splitting cases across sandboxes, and merging what they produce back.
+
+Sharding works here because the harness's output layout is per-case
+directories: ``collect.py`` writes ``<run>/cases/<case_id>/…`` and
+``score.py`` finds cases by scanning ``<run>/cases``. Shards therefore
+produce disjoint subtrees that union without conflict, and scoring a merged
+run is indistinguishable from scoring a serial one.
+
+The one file that is not per-case is ``run_result.json``, the run-level
+aggregate ``execute.py`` writes. score.py reads it for execution metadata, so
+it has to be recombined rather than picked from one shard — that is what
+:func:`merge_run_results` does.
+
+Everything in this module is pure: no subprocess, no sandbox. That is
+deliberate, because the merge arithmetic is the part worth testing and the
+subprocess orchestration is the part that can only be tested by running it.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+# Fields that are a straight sum across shards.
+_SUMMED = ("duration_s", "cost_usd", "num_turns")
+
+
+def split_cases(cases: Sequence[str], shards: int) -> list[list[str]]:
+    """Deal cases round-robin into at most ``shards`` non-empty groups.
+
+    Round-robin rather than contiguous slices: cases are sorted by ticket key,
+    so contiguous slicing would put any ordering-correlated cost (an epic whose
+    cases are all large, say) entirely on one shard. Round-robin spreads it.
+
+    Never returns empty groups — asking for more shards than cases gives one
+    shard per case, so the caller does not provision a sandbox with nothing
+    to do.
+    """
+    if shards < 1:
+        raise ValueError("shards must be >= 1")
+    width = min(shards, len(cases))
+    if width == 0:
+        return []
+    groups: list[list[str]] = [[] for _ in range(width)]
+    for index, case in enumerate(cases):
+        groups[index % width].append(case)
+    return groups
+
+
+def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
+    """Copy every shard's ``cases/<case_id>`` into one run directory.
+
+    Returns the case IDs merged, in sorted order. A case present in more than
+    one shard is a bug in the split rather than something to resolve here, so
+    it raises instead of silently letting one shard win.
+    """
+    cases_dest = destination / "cases"
+    cases_dest.mkdir(parents=True, exist_ok=True)
+
+    merged: list[str] = []
+    for shard_run in shard_runs:
+        shard_cases = shard_run / "cases"
+        if not shard_cases.is_dir():
+            continue
+        for case_dir in sorted(d for d in shard_cases.iterdir() if d.is_dir()):
+            target = cases_dest / case_dir.name
+            if target.exists():
+                raise ValueError(f"case {case_dir.name!r} was produced by more than one shard")
+            shutil.copytree(case_dir, target)
+            merged.append(case_dir.name)
+    return sorted(merged)
+
+
+def merge_run_results(shard_results: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-shard ``run_result.json`` payloads into one.
+
+    Costs, durations, turns and token counts add up. ``per_case`` concatenates
+    and ``num_cases`` is recounted from it rather than summed, so a shard whose
+    count disagrees with its own case list cannot corrupt the total.
+
+    ``wall_clock_s`` is the **maximum**, not the sum: the shards ran
+    concurrently, so summing would report the serial time the sharding exists
+    to avoid and make every future comparison meaningless.
+
+    The exit code is the worst across shards — one shard failing has to fail
+    the run, or sharding would launder failures into green.
+    """
+    live = [r for r in shard_results if r]
+    if not live:
+        return {}
+
+    merged: dict[str, Any] = dict(live[0])
+
+    for field in _SUMMED:
+        values = _numbers(live, field)
+        merged[field] = round(sum(values), 2) if values else None
+
+    wall_clocks = _numbers(live, "wall_clock_s")
+    merged["wall_clock_s"] = max(wall_clocks) if wall_clocks else None
+
+    per_case: list[Any] = []
+    for result in live:
+        per_case.extend(result.get("per_case") or [])
+    merged["per_case"] = per_case
+    merged["num_cases"] = len(per_case)
+
+    merged["token_usage"] = _merge_counters(r.get("token_usage") for r in live)
+    merged["per_model_turns"] = _merge_counters(r.get("per_model_turns") for r in live)
+    merged["per_model_usage"] = _merge_nested_counters(r.get("per_model_usage") for r in live)
+
+    exits = [r["exit_code"] for r in live if isinstance(r.get("exit_code"), int)]
+    if exits:
+        merged["exit_code"] = max(exits)
+
+    merged["shards"] = len(live)
+    return merged
+
+
+def _numbers(results: Sequence[dict[str, Any]], field: str) -> list[float]:
+    """Every numeric value of ``field`` across the shards that reported one."""
+    return [r[field] for r in results if isinstance(r.get(field), int | float)]
+
+
+def _merge_counters(dicts: Any) -> dict[str, Any] | None:
+    """Sum flat ``{name: number}`` mappings, ignoring absent ones."""
+    total: dict[str, Any] = {}
+    for entry in dicts:
+        if not isinstance(entry, dict):
+            continue
+        for key, value in entry.items():
+            if isinstance(value, int | float):
+                total[key] = total.get(key, 0) + value
+    return total or None
+
+
+def _merge_nested_counters(dicts: Any) -> dict[str, Any] | None:
+    """Sum ``{model: {name: number}}`` mappings, ignoring absent ones."""
+    total: dict[str, dict[str, Any]] = {}
+    for entry in dicts:
+        if not isinstance(entry, dict):
+            continue
+        for model, counters in entry.items():
+            if not isinstance(counters, dict):
+                continue
+            bucket = total.setdefault(model, {})
+            for key, value in counters.items():
+                if isinstance(value, int | float):
+                    bucket[key] = bucket.get(key, 0) + value
+    return total or None
+
+
+def load_run_result(run_dir: Path) -> dict[str, Any]:
+    """Read a shard's run_result.json, or {} if it never wrote one."""
+    path = run_dir / "run_result.json"
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}

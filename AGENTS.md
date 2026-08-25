@@ -150,6 +150,10 @@ src/strat_creator_eval/
                   an internal RFE key and a public comment.
   print_config.py — Echoes every variable that shapes the run to the job log,
                   called first thing in cli.main() (before the workdir check).
+  openshell.py  — Name-parameterized Sandbox handles, plus the once-per-job
+                  gateway/provider lifecycle. Exists because agentic-ci's own
+                  sandbox module hardcodes the name "ci".
+  shard.py      — Pure case-splitting and result-merging for sharded runs.
 
 tests/
   test_cli.py    — CLI: quick-case discovery, env normalization, workdir validation.
@@ -188,6 +192,61 @@ Optional:
   model variable; the judge/skill split in eval.yaml is inherited from
   model-compare, where the grader is held fixed while the candidate varies. Here
   the code under test varies and the model does not.
+
+## Case-Level Sharding (`SHARDS`)
+
+A full 24-case run takes ~6h serialized at ~15.6 min/case, against a job
+`timeout` of 2h30m — so the full dataset does not fit in CI at all today.
+`SHARDS=N` spreads the cases across N OpenShell sandboxes in the **same**
+runner, each running its own cases **one at a time**, then merges and scores
+once.
+
+**One case at a time per sandbox is load-bearing, not conservatism.**
+`strategy-review/SKILL.md` opens with `rm -rf /tmp/strat-assess/review`, a
+fixed absolute path that the scorer and the four prose reviewers then write
+into. Two cases reviewing concurrently in one container delete each other's
+results. Separate containers give each case its own `/tmp`, which is why this
+shards across sandboxes rather than raising `execute.py --parallelism` — the
+harness supports that flag and this eval is `mode: case` with per-case
+workspaces, so it would otherwise be the cheaper lever. Fixing the skill to use
+a per-case run directory would unlock it; until then, don't.
+
+**How it fits together.** Sharding is safe because the harness's output layout
+is per-case directories: `collect.py` writes `<run>/cases/<case_id>/…` and
+`score.py` finds cases by scanning `<run>/cases`, so shards produce disjoint
+subtrees that union cleanly. The exception is the run-level `run_result.json`,
+which `shard.merge_run_results` recombines — sums for cost/duration/tokens/turns,
+concatenation for `per_case`, worst-of for the exit code, and **max** for
+`wall_clock_s`, since summing it would report the serial time the sharding
+exists to remove.
+
+Steps 1-3 (workspace, execute, collect) run per shard; every shard is then
+downloaded to the host, merged, and uploaded back into the primary sandbox, and
+steps 4-6 (score, regression, report, summary) run once there. `score.py`
+already parallelizes judges across cases internally, so scoring is not the
+bottleneck and is not sharded.
+
+**What limits the width.** Not openshell — the CLI is name-addressed
+throughout. It is the runner:
+
+- **Disk.** podman is forced onto the `vfs` driver in `before_script` (the
+  docker executor has no user namespaces), so there is no copy-on-write and
+  each sandbox is a full copy of the ~1.5-2 GB image plus a full copy of the
+  uploaded workspace. The runner logs free disk per sandbox and GB-per-sandbox
+  at the end of provisioning; read those before widening.
+- **Vertex concurrency.** A `review` step forks a scorer plus four prose
+  reviewers, so N concurrent cases is roughly 5N in-flight calls before the
+  `samples: 3` agent judge. Quota exhaustion shows up as flaky judges, not as
+  an obvious error.
+- **Cost is unchanged, concurrency is not.** `max_budget_usd` is per step;
+  sharding multiplies concurrent spend, not the cap.
+
+Provisioning is serial on purpose: parallel creates contend on the same disk
+under vfs, and one-at-a-time is what makes the per-sandbox timing readable.
+
+`SHARDS=1` (the default) takes the same code path with one sandbox named `ci`,
+which is the name agentic-ci would have used — so the unsharded run is the run
+it always was.
 
 ## Commands
 

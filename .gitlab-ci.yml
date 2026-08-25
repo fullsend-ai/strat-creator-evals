@@ -65,6 +65,22 @@ variables:
     description: >-
       agent-eval-harness branch, tag or commit SHA. Default: the repo's
       default branch
+  # Case-level parallelism. Each sandbox runs its own cases ONE AT A TIME:
+  # strategy-review wipes the fixed path /tmp/strat-assess/review at the start
+  # of every run, so two cases reviewing at once in one container would delete
+  # each other's results. Separate containers give each case its own /tmp,
+  # which is why this shards across sandboxes rather than raising
+  # execute.py --parallelism.
+  #
+  # Cost is not reduced by sharding, only wall clock — and concurrency is
+  # multiplied, both against Vertex quota and against runner disk. podman is on
+  # the vfs driver here (no copy-on-write), so every sandbox is a full copy of
+  # the image plus the workspace; the runner logs free disk per sandbox so a
+  # width that does not fit is visible rather than fatal. Raise deliberately.
+  SHARDS:
+    value: "1"
+    description: >-
+      Number of OpenShell sandboxes to spread the cases across. Default: 1
   QUICK_MODE:
     value: "false"
     options:
@@ -361,6 +377,9 @@ strat-creator-eval:
       fi
       if [ "${QUICK_MODE}" = "true" ]; then
         STRAT_EVAL_ARGS+=(--quick)
+      fi
+      if [ -n "${SHARDS}" ] && [ "${SHARDS}" != "1" ]; then
+        STRAT_EVAL_ARGS+=(--shards "${SHARDS}")
       fi
 
       # Record the exit code instead of letting it abort the script. The posting

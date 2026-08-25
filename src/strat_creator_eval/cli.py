@@ -19,8 +19,8 @@ _DEFAULT_MODEL = "claude-opus-4-6"
 _QUICK_CASE_COUNT = 1
 
 
-def _discover_quick_cases(workdir: str, count: int, config: str = _DEFAULT_CONFIG) -> list[str]:
-    """Return the first N case directory names from the eval dataset.
+def _list_cases(workdir: str, config: str = _DEFAULT_CONFIG) -> list[str]:
+    """Return every case directory name in the eval dataset, sorted.
 
     ``dataset.path`` resolves against the directory holding the eval config,
     not the repo root (agent_eval.config.EvalConfig.resolve_path). strat-creator
@@ -40,8 +40,12 @@ def _discover_quick_cases(workdir: str, count: int, config: str = _DEFAULT_CONFI
     cases_dir = os.path.join(os.path.dirname(eval_yaml), dataset_path)
     if not os.path.isdir(cases_dir):
         return []
-    cases = sorted(d for d in os.listdir(cases_dir) if os.path.isdir(os.path.join(cases_dir, d)))
-    return cases[:count]
+    return sorted(d for d in os.listdir(cases_dir) if os.path.isdir(os.path.join(cases_dir, d)))
+
+
+def _discover_quick_cases(workdir: str, count: int, config: str = _DEFAULT_CONFIG) -> list[str]:
+    """Return the first N case directory names from the eval dataset."""
+    return _list_cases(workdir, config)[:count]
 
 
 def _normalize_aipcc_env() -> None:
@@ -101,6 +105,15 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Run identifier (default: YYYY-MM-DD-<model-short>)",
     )
+    parser.add_argument(
+        "--shards",
+        type=int,
+        default=1,
+        help=(
+            "Number of OpenShell sandboxes to spread the cases across, each running "
+            "its cases one at a time (default: 1, a single sandbox)"
+        ),
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output")
     parser.add_argument("--image", default=None, help="Container image override")
     parser.add_argument(
@@ -136,6 +149,25 @@ def main(argv: list[str] | None = None) -> int:
     config = args.eval_config
     cases = _discover_quick_cases(args.workdir, _QUICK_CASE_COUNT, config) if args.quick else None
 
+    if args.shards < 1:
+        print("ERROR: --shards must be at least 1", file=sys.stderr)
+        return 1
+
+    # Sharding needs the cases named, because the split happens here and each
+    # sandbox is told its subset via workspace.py --cases. Without a shard the
+    # list stays None, which the harness reads as "every case" — the existing
+    # behaviour, left untouched.
+    if args.shards > 1 and cases is None:
+        cases = _list_cases(args.workdir, config)
+        if not cases:
+            print(
+                "ERROR: --shards > 1 needs a built dataset to split, and none was "
+                "found. Was the dataset built?",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"  Sharding {len(cases)} cases across {args.shards} sandboxes", flush=True)
+
     if args.quick:
         if cases:
             print(f"  Quick mode: {len(cases)} case ({', '.join(cases)})", flush=True)
@@ -161,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         verbose=args.verbose,
         image=args.image,
         model=args.model,
+        shards=args.shards,
     )
 
 

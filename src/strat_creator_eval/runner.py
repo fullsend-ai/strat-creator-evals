@@ -13,18 +13,31 @@ single skill, so there is no ``skill`` field to name the run after — see
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
-from agentic_ci.backends import create_backend
-from agentic_ci.backends.openshell import provider, sandbox
+from agentic_ci.backends.openshell import provider
 from agentic_ci.harness import create_harness
+
+from strat_creator_eval import shard as shard_mod
+from strat_creator_eval.openshell import (
+    ENV_SCRIPT as _ENV_SCRIPT,
+)
+from strat_creator_eval.openshell import (
+    Sandbox,
+    ensure_host_services,
+    stop_host_services,
+)
 
 # Read-only GitHub context passed into the sandbox so Claude can label results.
 # GitHub App credentials are intentionally absent — they must never enter the sandbox.
@@ -40,7 +53,10 @@ _CI_ENV_VARS = [
 _DEFAULT_IMAGE = "quay.io/aipcc/agentic-ci/claude-sandbox:latest"
 _DEFAULT_MODEL = "claude-opus-4-6"
 _DEFAULT_CONFIG = "eval/eval.yaml"
-_ENV_SCRIPT = "/tmp/.agentic-ci-env.sh"
+
+# Sandbox naming. A single-shard run keeps the name agentic-ci would have used,
+# so nothing about the existing path changes; shards get a suffix.
+_PRIMARY_SANDBOX = "ci"
 
 
 def _collect_extra_env(verbose: bool) -> dict[str, str]:
@@ -56,12 +72,32 @@ def _collect_extra_env(verbose: bool) -> dict[str, str]:
     return env
 
 
-def _trust_workspace(path: str) -> None:
+def _free_disk_gb() -> float:
+    """Free space on the runner, in GB.
+
+    Reported around provisioning because podman runs on the **vfs** driver in
+    CI — no copy-on-write, so every sandbox is a full copy of the image plus a
+    full copy of the workspace. Disk, not CPU, is the limit that decides how
+    wide sharding can go here, and it is the one number no amount of reading
+    the config can supply.
+    """
+    return shutil.disk_usage("/").free / 1e9
+
+
+def _sandbox_name(index: int) -> str:
+    """Name for shard ``index``. Shard 0 keeps the historical ``ci``."""
+    return _PRIMARY_SANDBOX if index == 0 else f"{_PRIMARY_SANDBOX}-{index}"
+
+
+def _trust_workspace(sb: Sandbox, path: str) -> None:
     """Mark a workspace as trusted so .claude/settings.json permissions apply.
 
     Merges with existing config — safe to call multiple times for different paths.
     Writes to both legacy (~/.claude.json) and current (~/.claude/.claude.json)
     locations.
+
+    Per sandbox: the trust file lives inside the container, so every shard
+    needs its own call.
     """
     py = (
         "import json,os,sys;"
@@ -73,8 +109,8 @@ def _trust_workspace(path: str) -> None:
         "json.dump(c,open(f,'w'))"
         ")for f in['/sandbox/.claude.json','/sandbox/.claude/.claude.json']]"
     )
-    sandbox.exec_cmd(["bash", "-c", f"python3 -c {shlex.quote(py)} {shlex.quote(path)}"])
-    print(f"  Trusted workspace: {path}", flush=True)
+    sb.exec_raw(["bash", "-c", f"python3 -c {shlex.quote(py)} {shlex.quote(path)}"])
+    print(f"  [{sb.name}] Trusted workspace: {path}", flush=True)
 
 
 def _read_eval_config(workdir: str, config: str = _DEFAULT_CONFIG) -> dict[str, Any]:
@@ -203,18 +239,18 @@ def _persist_verdict(workdir: str, verdict: str | None, details: list[str]) -> N
 
 
 def _teardown(
-    backend: Any,
+    primary: Sandbox,
+    others: list[Sandbox],
     sandbox_workdir: str,
     workdir: str,
     verdict: str | None,
     verdict_details: list[str],
 ) -> None:
-    """Bring the results home, stop the sandbox, and record the verdict anyway.
+    """Bring the results home, stop every sandbox, and record the verdict anyway.
 
-    The verdict write is nested in its own ``finally`` because both calls above
-    it can raise: ``sandbox.download`` runs with ``check=True`` and
-    ``backend.stop()`` propagates from ``sandbox.delete()``. Losing the verdict
-    to a failed download is the same loss ``verdict.json`` exists to prevent,
+    The verdict write is nested in its own ``finally`` because the calls above
+    it can raise: the download runs with ``check=True``. Losing the verdict to
+    a failed download is the same loss ``verdict.json`` exists to prevent,
     reached from the other end — the summary is gone either way, and the
     thresholds should still reach the PR.
 
@@ -222,19 +258,29 @@ def _teardown(
     lands in this same directory, so a file written first is a file it can
     replace.
 
-    Extracted from ``run_eval`` so that guarantee is testable: ``run_eval``
-    itself is a long chain of subprocess calls, and the behavior worth pinning
-    here is three lines of ordering.
+    Only the primary is downloaded: the shards' case directories were already
+    merged into it before scoring, so a second download would add nothing and
+    would race the first over the same host paths.
+
+    Deleting the shards and stopping the gateway are in their own ``finally``
+    for the reason the verdict is: a container left running past the job holds
+    disk on the runner, and the gateway must come down last or the deletes
+    lose their transport.
     """
     try:
-        print("--- Downloading results ---", flush=True)
-        sandbox.download(sandbox_workdir, workdir)
-        backend.stop()
+        try:
+            print("--- Downloading results ---", flush=True)
+            primary.download(sandbox_workdir, workdir)
+        finally:
+            for sb in [*others, primary]:
+                sb.delete()
+            stop_host_services()
+            print("  Sandboxes deleted, gateway stopped", flush=True)
     finally:
         _persist_verdict(workdir, verdict, verdict_details)
 
 
-def _warn_if_no_summary(sandbox_workdir: str) -> None:
+def _warn_if_no_summary(sb: Sandbox, sandbox_workdir: str) -> None:
     """Say so when the summary step produced nothing.
 
     The step runs with ``check=False`` on purpose — a missing summary is not
@@ -251,7 +297,7 @@ def _warn_if_no_summary(sandbox_workdir: str) -> None:
     code only covers the ways Claude Code knows it failed. A step that exits 0
     having written nothing is the same problem to whoever reads the comment.
     """
-    result = _sandbox_exec(sandbox_workdir, "test -s eval-results/summary.md", check=False)
+    result = sb.exec_in_workdir(sandbox_workdir, "test -s eval-results/summary.md", check=False)
     if result.returncode != 0:
         print(
             "WARNING: the summary step wrote no eval-results/summary.md — the PR "
@@ -429,7 +475,7 @@ _RESOLVE_PYTHON_CMD = (
 _PYTHON_PATH_RE = re.compile(r"/usr/bin/python3(\.\d+)?")
 
 
-def _resolve_python_binaries() -> list[str]:
+def _resolve_python_binaries(sb: Sandbox) -> list[str]:
     """Return the canonical python3 paths inside the sandbox.
 
     The supervisor identifies a connecting process by the kernel-resolved
@@ -448,23 +494,7 @@ def _resolve_python_binaries() -> list[str]:
     the same way. A bare `-- readlink -f` instead returns rc=0 with empty
     stdout, so nothing is resolved and nothing says so.
     """
-    result = subprocess.run(
-        [
-            "openshell",
-            "sandbox",
-            "exec",
-            "--name",
-            sandbox.SANDBOX_NAME,
-            "--no-tty",
-            "--",
-            "bash",
-            "-c",
-            _RESOLVE_PYTHON_CMD,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = sb.exec_raw(["bash", "-c", _RESOLVE_PYTHON_CMD], capture=True, check=False)
     paths = sorted(
         {
             line.strip()
@@ -483,7 +513,7 @@ def _resolve_python_binaries() -> list[str]:
     return paths
 
 
-def _allow_python_network() -> None:
+def _allow_python_network(sb: Sandbox) -> None:
     """Add python3 to the sandbox policy so it can reach Vertex AI directly.
 
     The default policy only lists claude and opencode as allowed binaries.
@@ -495,9 +525,9 @@ def _allow_python_network() -> None:
     where python3 is a real file rather than a link.
     """
     binaries = [_PYTHON_SYMLINK]
-    for resolved in _resolve_python_binaries():
+    for resolved in _resolve_python_binaries(sb):
         if resolved != _PYTHON_SYMLINK:
-            print(f"  Resolved python3 -> {resolved}", flush=True)
+            print(f"  [{sb.name}] Resolved python3 -> {resolved}", flush=True)
             binaries.append(resolved)
 
     args = ["openshell", "policy", "update", "--wait"]
@@ -505,7 +535,7 @@ def _allow_python_network() -> None:
         args.extend(["--binary", binary])
     for ep in _VERTEX_AI_ENDPOINTS:
         args.extend(["--add-endpoint", ep])
-    args.append(sandbox.SANDBOX_NAME)
+    args.append(sb.name)
     subprocess.run(args, check=True)
 
 
@@ -528,7 +558,7 @@ _MAX_DENIALS_SHOWN = 10
 _DENIAL_RE = re.compile(r"\bdenied\b", re.IGNORECASE)
 
 
-def _report_policy_denials() -> None:
+def _report_policy_denials(sb: Sandbox) -> None:
     """Print any sandbox policy denials the supervisor recorded.
 
     A denied CONNECT surfaces to the client as a bare "Connection error." —
@@ -543,7 +573,7 @@ def _report_policy_denials() -> None:
     judges succeeded.
     """
     result = subprocess.run(
-        ["openshell", "logs", sandbox.SANDBOX_NAME, "-n", _LOG_WINDOW_LINES],
+        ["openshell", "logs", sb.name, "-n", _LOG_WINDOW_LINES],
         capture_output=True,
         text=True,
         check=False,
@@ -564,36 +594,174 @@ def _report_policy_denials() -> None:
         print(f"    ... {len(denials) - _MAX_DENIALS_SHOWN} more", flush=True)
 
 
-def _sandbox_exec(
-    sandbox_workdir: str,
-    cmd: str,
+def _run_shard(
+    sb: Sandbox,
     *,
-    capture: bool = False,
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    """Run a command inside the sandbox with env sourced and PYTHONPATH set."""
-    bash_cmd = (
-        f". {_ENV_SCRIPT} && cd {shlex.quote(sandbox_workdir)} && "
-        f"PYTHONPATH={sandbox_workdir}/.python-packages:$PYTHONPATH "
-        f"{cmd}"
+    sandbox_workdir: str,
+    scripts: str,
+    config: str,
+    run_id: str,
+    output_dir: str,
+    model: str,
+    cases: list[str] | None,
+    step_ids: str,
+    capture: bool,
+) -> int:
+    """Run steps 1-3 (workspace, execute, collect) for one shard's cases.
+
+    Returns execute.py's exit code, or 1 if the workspace step failed outright.
+
+    ``capture`` is on whenever more than one shard is running: several shards
+    streaming into the same job log interleaves them line by line and the
+    result is unreadable. With one shard the output streams exactly as before.
+    """
+    label = f"[{sb.name}]"
+    case_note = f" ({len(cases)} cases)" if cases else ""
+    print(f"--- {label} Step 1: Preparing workspace{case_note} ---", flush=True)
+
+    cases_arg = f"--cases {' '.join(cases)}" if cases else ""
+    ws_result = sb.exec_in_workdir(
+        sandbox_workdir,
+        f"python3 {scripts}/workspace.py --config {config} --run-id {run_id} {cases_arg}",
+        capture=True,
+        check=False,
     )
-    full_args = [
-        "openshell",
-        "sandbox",
-        "exec",
-        "--name",
-        sandbox.SANDBOX_NAME,
-        "--no-tty",
-        "--",
-        "bash",
-        "-c",
-        bash_cmd,
-    ]
-    kwargs: dict[str, Any] = {"check": check}
+    if ws_result.returncode != 0:
+        print(f"ERROR: {label} workspace.py failed", flush=True)
+        if ws_result.stdout:
+            print(ws_result.stdout, flush=True)
+        if ws_result.stderr:
+            print(ws_result.stderr, flush=True)
+        return 1
+
+    workspace_path = None
+    for line in ws_result.stdout.splitlines():
+        if line.startswith("WORKSPACE:"):
+            workspace_path = line.split(":", 1)[1].strip()
+    if not workspace_path:
+        print(f"ERROR: {label} workspace.py did not report workspace path", flush=True)
+        if ws_result.stdout:
+            print(ws_result.stdout, flush=True)
+        return 1
+    print(f"  {label} Workspace: {workspace_path}", flush=True)
+    _trust_workspace(sb, workspace_path)
+
+    print(f"--- {label} Step 2: Executing pipeline [{step_ids}] ---", flush=True)
+    # No --skill: execution.steps in the config drives the per-step targets.
+    # execute.py forces its target to None in multi-step mode, so a --skill
+    # here would be accepted and then silently ignored — worse than an
+    # error, because it reads as if it selected something. Note that --model
+    # reaches models.skill only — subagent and judge resolve from the config
+    # — so the CI before_script patches all three rather than relying on it.
+    exec_result = sb.exec_in_workdir(
+        sandbox_workdir,
+        f"python3 {scripts}/execute.py "
+        f"--config {config} "
+        f"--workspace {workspace_path} "
+        f"--model {model} "
+        f"--run-id {run_id} "
+        f"--output {output_dir}",
+        capture=capture,
+        check=False,
+    )
+    rc = exec_result.returncode
     if capture:
-        kwargs["capture_output"] = True
-        kwargs["text"] = True
-    return subprocess.run(full_args, **kwargs)
+        for stream in (exec_result.stdout, exec_result.stderr):
+            if stream:
+                print(f"----- {label} execute.py output -----\n{stream}", flush=True)
+    if rc != 0:
+        print(f"WARNING: {label} execute.py exited with code {rc}", flush=True)
+
+    print(f"--- {label} Step 3: Collecting artifacts ---", flush=True)
+    sb.exec_in_workdir(
+        sandbox_workdir,
+        f"python3 {scripts}/collect.py "
+        f"--config {config} --workspace {workspace_path} --output {output_dir}",
+        capture=capture,
+        check=False,
+    )
+    return rc
+
+
+def _gather_shards(
+    primary: Sandbox,
+    others: list[Sandbox],
+    sandbox_run_dir: str,
+    workdir: str,
+) -> None:
+    """Merge every shard's cases into the primary sandbox's run directory.
+
+    Scoring, reporting and the summary all run once over one run directory, so
+    the shards' output has to be in one place first. Every shard is downloaded
+    to the host — the primary included, since its run directory also lives
+    inside its container at this point — merged there, and the result uploaded
+    back into the primary. The round trip is necessary because openshell has no
+    sandbox-to-sandbox copy, and the host is where the ``run_result.json``
+    arithmetic has to happen anyway.
+    """
+    if not others:
+        return
+
+    run_basename = Path(sandbox_run_dir).name
+    staging = Path(tempfile.mkdtemp(prefix="strat-shards-"))
+    try:
+        downloaded: list[Path] = []
+        for sb in [primary, *others]:
+            dest = staging / sb.name
+            dest.mkdir(parents=True, exist_ok=True)
+            rc = sb.download(sandbox_run_dir, str(dest), check=False)
+            if rc != 0:
+                print(f"WARNING: [{sb.name}] produced no run directory (rc={rc})", flush=True)
+                continue
+            # download lands the remote directory under its own basename.
+            landed = dest / run_basename
+            downloaded.append(landed if landed.is_dir() else dest)
+
+        if not downloaded:
+            print("ERROR: no shard produced a run directory — nothing to score", flush=True)
+            return
+
+        combined = staging / "combined"
+        combined.mkdir(parents=True, exist_ok=True)
+        case_ids = shard_mod.merge_case_dirs(downloaded, combined)
+        merged_result = shard_mod.merge_run_results(
+            [shard_mod.load_run_result(run) for run in downloaded]
+        )
+        if merged_result:
+            (combined / "run_result.json").write_text(json.dumps(merged_result, indent=2) + "\n")
+        print(
+            f"  Merged {len(case_ids)} cases from {len(downloaded)} shard(s): "
+            f"cost ${merged_result.get('cost_usd')}, "
+            f"wall clock {merged_result.get('wall_clock_s')}s",
+            flush=True,
+        )
+
+        # Keep a host-side copy so the merge is inspectable in job artifacts
+        # even if the upload or the scoring that follows it falls over.
+        host_copy = Path(workdir) / "eval-results" / "merged-run"
+        shutil.rmtree(host_copy, ignore_errors=True)
+        host_copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(combined, host_copy)
+
+        upload_dir = staging / run_basename
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        shutil.copytree(combined, upload_dir)
+        primary.upload(str(upload_dir))
+        # upload lands at /sandbox/<basename>; move its contents into the run
+        # directory the harness scripts will look in.
+        landing = f"/sandbox/{run_basename}"
+        primary.exec_raw(
+            [
+                "bash",
+                "-c",
+                f"mkdir -p {shlex.quote(sandbox_run_dir)} && "
+                f"cp -a {shlex.quote(landing)}/. {shlex.quote(sandbox_run_dir)}/ && "
+                f"rm -rf {shlex.quote(landing)}",
+            ],
+            check=True,
+        )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def run_eval(
@@ -604,11 +772,23 @@ def run_eval(
     verbose: bool = False,
     image: str | None = None,
     model: str | None = None,
+    shards: int = 1,
 ) -> int:
-    """Run the eval harness scripts inside the OpenShell sandbox.
+    """Run the eval harness scripts inside one or more OpenShell sandboxes.
 
     Calls workspace.py, execute.py, collect.py, score.py, and report.py
     directly rather than using an outer Claude Code instance to orchestrate.
+
+    With ``shards > 1`` the cases are dealt across that many sandboxes, each
+    running its own cases **one at a time**. That serialization within a
+    sandbox is load-bearing, not incidental: strategy-review wipes and rebuilds
+    the fixed path ``/tmp/strat-assess/review`` at the start of every run, so
+    two cases reviewing concurrently in one container would delete each other's
+    results. Separate containers give each case its own /tmp, which is why this
+    parallelizes across sandboxes instead of passing execute.py --parallelism.
+
+    Steps 4-6 (score, regression, report, summary) always run once, on the
+    primary sandbox, over the merged run directory.
     """
     image = image or os.environ.get("CLAUDE_CONTAINER_IMAGE", _DEFAULT_IMAGE)
     extra_env = _collect_extra_env(verbose)
@@ -648,92 +828,115 @@ def run_eval(
     _install_harness(workdir)
 
     harness = create_harness("claude-code")
-    backend = create_backend(
-        "openshell",
-        harness=harness,
-        workdir=workdir,
-        image=image,
-        extra_env=extra_env,
-    )
+
+    case_groups = shard_mod.split_cases(cases, shards) if (cases and shards > 1) else [cases]
+    width = len(case_groups)
+    if shards > 1 and width < shards:
+        print(f"  NOTE: {shards} shards requested, {width} used (one per case)", flush=True)
 
     step_ids = " -> ".join(str(s.get("id", "?")) for s in steps) or "(none)"
     print(
         f"--- Eval: {eval_name} [{step_ids}] | Model: {model} ({model_source}) "
-        f"| Run ID: {run_id} ---",
+        f"| Run ID: {run_id} | Shards: {width} ---",
         flush=True,
     )
     print(f"  Image: {image}", flush=True)
 
-    backend.setup()
+    ensure_host_services(harness.auth_mode)
 
     workdir_name = os.path.basename(os.path.abspath(workdir))
     sandbox_workdir = f"/sandbox/{workdir_name}"
-    _trust_workspace(sandbox_workdir)
-
-    backend._write_env_script(model)
-
     scripts = f"{sandbox_workdir}/.eval-harness/skills/eval-run/scripts"
     output_dir = f"eval/runs/{eval_name}/{run_id}"
+    sandbox_run_dir = f"{sandbox_workdir}/{output_dir}"
+
+    sandboxes = [Sandbox(_sandbox_name(i)) for i in range(width)]
+    primary = sandboxes[0]
+    env_lines = harness.build_env_script_lines()
+
+    # Provisioning is the fixed per-shard cost, and under vfs it is neither
+    # cheap nor free of disk — time it so the spike produces a number rather
+    # than an impression.
+    # Serially, not in parallel: under vfs the creates contend on the same disk,
+    # and one-at-a-time is what makes the per-sandbox timing below meaningful.
+    print(f"--- Provisioning {width} sandbox(es) ---", flush=True)
+    provision_started = time.monotonic()
+    disk_before = _free_disk_gb()
+    try:
+        for sb in sandboxes:
+            elapsed = sb.provision(image=image, workdir=workdir)
+            print(
+                f"  [{sb.name}] created and uploaded in {elapsed:.0f}s "
+                f"(free disk {_free_disk_gb():.1f} GB)",
+                flush=True,
+            )
+            _trust_workspace(sb, sandbox_workdir)
+            sb.write_env_script(env_lines, extra_env, model)
+    except BaseException:
+        # Provisioning sits outside the main try/finally, so without this a
+        # failure on shard 5 of 8 leaves four containers holding runner disk
+        # for the rest of the job. Running out of disk mid-provision is the
+        # most likely way a wide run fails, which is exactly when the cleanup
+        # has to work.
+        print("ERROR: provisioning failed — cleaning up partial sandboxes", flush=True)
+        for sb in sandboxes:
+            sb.delete()
+        stop_host_services()
+        raise
+    disk_after = _free_disk_gb()
+    print(
+        f"  Provisioning total: {time.monotonic() - provision_started:.0f}s, "
+        f"disk {disk_before:.1f} -> {disk_after:.1f} GB free "
+        f"({(disk_before - disk_after) / max(width, 1):.1f} GB per sandbox)",
+        flush=True,
+    )
 
     rc = 0
     verdict: str | None = None
     verdict_details: list[str] = []
     try:
-        print("--- Step 1: Preparing workspace ---", flush=True)
-        cases_arg = f"--cases {' '.join(cases)}" if cases else ""
-        ws_result = _sandbox_exec(
-            sandbox_workdir,
-            f"python3 {scripts}/workspace.py --config {config} --run-id {run_id} {cases_arg}",
-            capture=True,
-            check=False,
+        exec_started = time.monotonic()
+        if width == 1:
+            rc = _run_shard(
+                primary,
+                sandbox_workdir=sandbox_workdir,
+                scripts=scripts,
+                config=config,
+                run_id=run_id,
+                output_dir=output_dir,
+                model=model,
+                cases=case_groups[0],
+                step_ids=step_ids,
+                capture=False,
+            )
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
+                futures = [
+                    pool.submit(
+                        _run_shard,
+                        sb,
+                        sandbox_workdir=sandbox_workdir,
+                        scripts=scripts,
+                        config=config,
+                        run_id=run_id,
+                        output_dir=output_dir,
+                        model=model,
+                        cases=group,
+                        step_ids=step_ids,
+                        capture=True,
+                    )
+                    for sb, group in zip(sandboxes, case_groups, strict=True)
+                ]
+                # A shard that fails must fail the run, so take the worst code
+                # rather than the primary's.
+                rc = max(f.result() for f in futures)
+        print(
+            f"--- Execution complete in {time.monotonic() - exec_started:.0f}s "
+            f"across {width} shard(s) (exit {rc}) ---",
+            flush=True,
         )
-        if ws_result.returncode != 0:
-            print("ERROR: workspace.py failed", flush=True)
-            if ws_result.stdout:
-                print(ws_result.stdout, flush=True)
-            if ws_result.stderr:
-                print(ws_result.stderr, flush=True)
-            return 1
 
-        workspace_path = None
-        for line in ws_result.stdout.splitlines():
-            if line.startswith("WORKSPACE:"):
-                workspace_path = line.split(":", 1)[1].strip()
-        if not workspace_path:
-            print("ERROR: workspace.py did not report workspace path", flush=True)
-            if ws_result.stdout:
-                print(ws_result.stdout, flush=True)
-            return 1
-        print(f"  Workspace: {workspace_path}", flush=True)
-        _trust_workspace(workspace_path)
-
-        print(f"--- Step 2: Executing pipeline [{step_ids}] ---", flush=True)
-        # No --skill: execution.steps in the config drives the per-step targets.
-        # execute.py forces its target to None in multi-step mode, so a --skill
-        # here would be accepted and then silently ignored — worse than an
-        # error, because it reads as if it selected something. Note that --model
-        # reaches models.skill only — subagent and judge resolve from the config
-        # — so the CI before_script patches all three rather than relying on it.
-        exec_result = _sandbox_exec(
-            sandbox_workdir,
-            f"python3 {scripts}/execute.py "
-            f"--config {config} "
-            f"--workspace {workspace_path} "
-            f"--model {model} "
-            f"--run-id {run_id} "
-            f"--output {output_dir}",
-            check=False,
-        )
-        rc = exec_result.returncode
-        if rc != 0:
-            print(f"WARNING: execute.py exited with code {rc}", flush=True)
-
-        print("--- Step 3: Collecting artifacts ---", flush=True)
-        _sandbox_exec(
-            sandbox_workdir,
-            f"python3 {scripts}/collect.py "
-            f"--config {config} --workspace {workspace_path} --output {output_dir}",
-        )
+        _gather_shards(primary, sandboxes[1:], sandbox_run_dir, workdir)
 
         print("--- Step 4: Scoring ---", flush=True)
         # Step 2 can run hours; rotate the provider credential so the
@@ -750,12 +953,12 @@ def run_eval(
             ],
             check=False,
         )
-        _allow_python_network()
+        _allow_python_network(primary)
         score_cmd = f"python3 {scripts}/score.py judges --run-id {run_id} --config {config}"
-        _sandbox_exec(sandbox_workdir, score_cmd, check=False)
+        primary.exec_in_workdir(sandbox_workdir, score_cmd, check=False)
         # score.py can exit 0 with every LLM judge erroring, so this is
         # unconditional — a judge that lost egress is otherwise silent.
-        _report_policy_denials()
+        _report_policy_denials(primary)
 
         # Re-run the threshold check with output captured. score.py judges
         # streams live (it is the long step); this second pass only re-reads
@@ -765,7 +968,7 @@ def run_eval(
         regression_cmd = (
             f"python3 {scripts}/score.py regression --run-id {run_id} --config {config}"
         )
-        regression_result = _sandbox_exec(
+        regression_result = primary.exec_in_workdir(
             sandbox_workdir, regression_cmd, capture=True, check=False
         )
         verdict, verdict_details = _threshold_verdict(regression_result.stdout or "")
@@ -777,7 +980,7 @@ def run_eval(
             print(f"    {detail}", flush=True)
 
         print("--- Step 5: Generating report ---", flush=True)
-        _sandbox_exec(
+        primary.exec_in_workdir(
             sandbox_workdir,
             f"python3 {scripts}/report.py --run-id {run_id} --config {config}",
             check=False,
@@ -798,15 +1001,8 @@ def run_eval(
         # so the summary silently ran on a model nobody chose. MODEL is the single
         # variable that says which models this project can reach (see AGENTS.md);
         # the summary has to obey it like every other step.
-        subprocess.run(
+        primary.exec_raw(
             [
-                "openshell",
-                "sandbox",
-                "exec",
-                "--name",
-                sandbox.SANDBOX_NAME,
-                "--no-tty",
-                "--",
                 "bash",
                 "-c",
                 f". {_ENV_SCRIPT} && cd {shlex.quote(sandbox_workdir)} && "
@@ -832,10 +1028,10 @@ def run_eval(
             ],
             check=False,
         )
-        _warn_if_no_summary(sandbox_workdir)
+        _warn_if_no_summary(primary, sandbox_workdir)
 
     finally:
-        _teardown(backend, sandbox_workdir, workdir, verdict, verdict_details)
+        _teardown(primary, sandboxes[1:], sandbox_workdir, workdir, verdict, verdict_details)
 
     runs_path = Path(workdir) / "eval" / "runs"
     has_runs = runs_path.is_dir() and any(runs_path.iterdir())
