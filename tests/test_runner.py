@@ -776,3 +776,60 @@ class TestEchoLogTail:
         runner._echo_log_tail("[ci]", log)
 
         assert "after" in capsys.readouterr().out
+
+
+class TestDeleteAll:
+    """Each delete costs a fixed ~46s the sandbox image imposes (it ignores
+    SIGTERM, so podman waits its full stop timeout then SIGKILLs). Serially
+    that was 8m29s of a 57-minute run and grows with the shard count."""
+
+    @staticmethod
+    def _sandbox(name, on_delete=None):
+        class _Fake(runner.Sandbox):
+            def __init__(self):
+                super().__init__(name)
+                self.deleted = False
+
+            def delete(self):
+                if on_delete is not None:
+                    on_delete(name)
+                self.deleted = True
+
+        return _Fake()
+
+    def test_deletes_every_sandbox(self):
+        boxes = [self._sandbox(f"ci-{i}") for i in range(5)]
+
+        runner._delete_all(boxes)
+
+        assert all(sb.deleted for sb in boxes)
+
+    def test_deletes_concurrently(self):
+        """The whole point: twelve 46s timeouts must cost one timeout, not
+        twelve. Asserts overlap rather than wall-clock, which would be flaky."""
+        import threading
+
+        in_flight = []
+        peak = [0]
+        lock = threading.Lock()
+        barrier = threading.Barrier(4, timeout=5)
+
+        def _slow(_name):
+            with lock:
+                in_flight.append(1)
+                peak[0] = max(peak[0], len(in_flight))
+            barrier.wait()
+            with lock:
+                in_flight.pop()
+
+        runner._delete_all([self._sandbox(f"ci-{i}", on_delete=_slow) for i in range(4)])
+
+        assert peak[0] == 4
+
+    def test_empty_list_is_a_no_op(self):
+        runner._delete_all([])
+
+    def test_reports_how_long_it_took(self, capsys):
+        runner._delete_all([self._sandbox("ci")])
+
+        assert "Deleted 1 sandbox(es) in" in capsys.readouterr().out

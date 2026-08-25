@@ -238,6 +238,29 @@ def _persist_verdict(workdir: str, verdict: str | None, details: list[str]) -> N
         print(f"WARNING: could not write verdict.json: {exc}", flush=True)
 
 
+def _delete_all(sandboxes: list[Sandbox]) -> None:
+    """Delete every sandbox concurrently, and say how long it took.
+
+    Concurrently because each delete costs a fixed ~46s that has nothing to do
+    with this code: the sandbox does not honour SIGTERM, so podman waits its
+    full 45s stop timeout and then SIGKILLs. Job 16096386032 paid that twelve
+    times in series — 8m29s, 15% of a 57-minute run — and it scales linearly
+    with the shard count. In parallel the whole teardown costs one timeout.
+
+    Safe to run concurrently: ``Sandbox.delete`` is per-name, checks existence
+    first, and never raises, so one failure cannot abandon the others.
+    """
+    if not sandboxes:
+        return
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(sandboxes)) as pool:
+        list(pool.map(lambda sb: sb.delete(), sandboxes))
+    print(
+        f"  Deleted {len(sandboxes)} sandbox(es) in {time.monotonic() - started:.0f}s",
+        flush=True,
+    )
+
+
 def _teardown(
     primary: Sandbox,
     others: list[Sandbox],
@@ -272,10 +295,9 @@ def _teardown(
             print("--- Downloading results ---", flush=True)
             primary.download(sandbox_workdir, workdir)
         finally:
-            for sb in [*others, primary]:
-                sb.delete()
+            _delete_all([*others, primary])
             stop_host_services()
-            print("  Sandboxes deleted, gateway stopped", flush=True)
+            print("  Gateway stopped", flush=True)
     finally:
         _persist_verdict(workdir, verdict, verdict_details)
 
@@ -911,8 +933,7 @@ def run_eval(
         # most likely way a wide run fails, which is exactly when the cleanup
         # has to work.
         print("ERROR: provisioning failed — cleaning up partial sandboxes", flush=True)
-        for sb in sandboxes:
-            sb.delete()
+        _delete_all(sandboxes)
         stop_host_services()
         raise
     disk_after = _free_disk_gb()
