@@ -833,3 +833,28 @@ class TestDeleteAll:
         runner._delete_all([self._sandbox("ci")])
 
         assert "Deleted 1 sandbox(es) in" in capsys.readouterr().out
+
+
+class TestReportScoringWidth:
+    """score.py caps parallelism at min(cases, cpu_count) with no override, so
+    the CPU count is what decides whether scoring is 24-wide or 4-wide."""
+
+    def test_reports_the_cpu_bound_when_it_is_the_cap(self, capsys):
+        runner._report_scoring_width(_RecordingSandbox(stdout="4\n"), 24)
+
+        out = capsys.readouterr().out
+        assert "4 of 24 cases at a time" in out
+        assert "CPU-bound cap" in out
+
+    def test_no_cap_note_when_cpus_exceed_cases(self, capsys):
+        runner._report_scoring_width(_RecordingSandbox(stdout="32\n"), 24)
+
+        out = capsys.readouterr().out
+        assert "24 of 24 cases at a time" in out
+        assert "CPU-bound cap" not in out
+
+    def test_unreadable_cpu_count_is_reported_not_raised(self, capsys):
+        """A diagnostic must never be why a finished eval fails."""
+        runner._report_scoring_width(_RecordingSandbox(stdout="not a number"), 24)
+
+        assert "could not read cpu_count" in capsys.readouterr().out

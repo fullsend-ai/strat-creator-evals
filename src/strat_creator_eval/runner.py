@@ -638,6 +638,41 @@ def _echo_log_tail(label: str, log_path: Path) -> None:
     print("\n".join(shown), flush=True)
 
 
+def _report_scoring_width(sb: Sandbox, case_count: int) -> None:
+    """Say how wide score.py will actually run, and why that may be the cap.
+
+    score.py sets ``parallelism = min(len(case_dirs), os.cpu_count() or 4)``
+    and has no flag to override it. Judge work is almost entirely waiting on
+    LLM API calls, so bounding it by CPU count is the wrong axis — on a small
+    runner that can mean scoring 24 cases four at a time. Within a case it is
+    stricter still: judges run in sequence, and a sampled judge runs its
+    samples in sequence, so the architecture agent judge alone is up to its
+    420s timeout three times over.
+
+    Printed rather than fixed because the fix is upstream, and printed at all
+    because the number decides whether it is worth making: if the sandbox sees
+    plenty of CPUs, scoring is already case-wide and the serial depth inside
+    each case is the whole story.
+    """
+    result = sb.exec_raw(
+        ["bash", "-c", "python3 -c 'import os; print(os.cpu_count())'"],
+        capture=True,
+        check=False,
+    )
+    reported = (result.stdout or "").strip()
+    if not reported.isdigit():
+        print(f"  scoring width: could not read cpu_count ({reported!r})", flush=True)
+        return
+    cpus = int(reported)
+    width = min(case_count, cpus) if case_count else cpus
+    note = " (CPU-bound cap, not case count)" if cpus < case_count else ""
+    print(
+        f"  scoring width: {width} of {case_count} cases at a time, "
+        f"sandbox reports {cpus} CPUs{note}",
+        flush=True,
+    )
+
+
 def _run_shard(
     sb: Sandbox,
     *,
@@ -1008,6 +1043,7 @@ def run_eval(
         _gather_shards(primary, sandboxes[1:], sandbox_run_dir, workdir)
 
         print("--- Step 4: Scoring ---", flush=True)
+        _report_scoring_width(primary, len(cases) if cases else 0)
         # Step 2 can run hours; rotate the provider credential so the
         # supervisor proxy has a fresh GCP token for LLM judge calls.
         subprocess.run(
@@ -1083,15 +1119,23 @@ def run_eval(
                 "bypassPermissions",
                 "--model",
                 model,
-                # Raised with rfe-creator-eval, where a 20-case summary.yaml
-                # (~170K) on opus blew the old 0.50 cap and no summary.md was
-                # written. This number is inherited from there, not measured
-                # here — strat-creator git-ignores eval/dataset/cases, so a
-                # full run's size depends on whichever STRAT_DATA_REPO the form
-                # points at, and no fixed cap is right for every dataset.
-                # _warn_if_no_summary is what makes a wrong one visible.
+                # Doubled from 2.50 when SHARDS made a full sweep possible:
+                # the timeout previously allowed ~9 of the 24 cases, so a
+                # summary now reads roughly 2.5x the summary.yaml it used to,
+                # across 11 judges with 3x sampling on three of them. The old
+                # number was inherited from rfe-creator-eval, where a 20-case
+                # summary.yaml (~170K) on opus blew a 0.50 cap and no
+                # summary.md was written at all.
+                #
+                # Still not measured here: the only 24-case run so far had
+                # every judge error, so its summary.yaml was degenerate and
+                # tells us nothing about the real size. strat-creator also
+                # git-ignores eval/dataset/cases, so a run's size depends on
+                # whichever STRAT_DATA_REPO the form points at and no fixed cap
+                # is right for every dataset. _warn_if_no_summary is what makes
+                # a wrong one visible.
                 "--max-budget-usd",
-                "2.50",
+                "5.00",
                 "-p",
                 summary_prompt_oneline,
             ],
