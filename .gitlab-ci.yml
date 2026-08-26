@@ -77,9 +77,8 @@ variables:
   # the vfs driver here (no copy-on-write), so every sandbox is a full copy of
   # the image plus the workspace; the runner logs free disk per sandbox so a
   # width that does not fit is visible rather than fatal. Raise deliberately.
-  # 12 is measured, not guessed: job 16096386032 ran the full 24 cases as
-  # 12 x 2 in 39 min of execution against ~6.2 h serialized, on the small
-  # runner, using 46 GB of 305 GB free and never throttling Vertex. Fewer
+  # A width of 12 runs the full 24-case suite as 12 x 2 while staying within
+  # the small runner's disk capacity and Vertex quota. Fewer
   # cases than shards caps at one case per sandbox, so QUICK_MODE stays a
   # single sandbox and costs nothing extra.
   #

@@ -131,10 +131,10 @@ def merge_run_results(shard_results: Sequence[dict[str, Any]]) -> dict[str, Any]
 
     # per_case is a MAPPING of case_id -> record, not a list. execute.py builds
     # it as `case_results = {}` keyed by case id, and score.py reads it as
-    # `meta.get("per_case", {}).get(case_id, {})`. Merging it as a list turned
-    # every lookup into `'list' object has no attribute 'get'` and errored all
-    # 24 judges in job 16096386032 — on a run that still reported success,
-    # because this job deliberately does not re-raise the eval's exit code.
+    # `meta.get("per_case", {}).get(case_id, {})`. Merging it as a list makes
+    # every lookup fail with `'list' object has no attribute 'get'`. The eval
+    # job deliberately does not re-raise the eval's exit code, so preserve the
+    # mapping here rather than relying on job status to expose the error.
     per_case: dict[str, Any] = {}
     for result in live:
         entries = result.get("per_case")

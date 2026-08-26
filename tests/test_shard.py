@@ -102,7 +102,7 @@ class TestMergeRunResults:
         "num_cases": 1,
         # A MAPPING of case_id -> record, matching execute.py's `case_results`
         # and score.py's `meta["per_case"].get(case_id)`. This shape is the
-        # contract; getting it wrong errored every judge in job 16096386032.
+        # contract; getting it wrong makes every judge lookup fail.
         "per_case": {"a": {"exit_code": 0}},
         "model": "claude-opus-4-6",
         "token_usage": {"input": 100, "output": 50},
