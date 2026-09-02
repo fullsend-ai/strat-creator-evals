@@ -113,7 +113,9 @@ class Sandbox:
         ]
         if image:
             args.extend(["--from", image])
-        args.extend(["--", "true"])
+        # The trailing command is the sandbox's canonical main process. It must
+        # stay alive while the runner uploads files and executes eval steps.
+        args.extend(["--detach", "--", "sleep", "infinity"])
         subprocess.run(args, check=True)
         self._apply_policy()
 

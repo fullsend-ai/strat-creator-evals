@@ -165,3 +165,13 @@ def test_patch_handles_a_config_with_no_judges(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert yaml.safe_load(config_path.read_text())["runner"]["env"]
+
+
+def test_ci_reraises_process_failure_after_posting_results():
+    job = yaml.safe_load(CI_FILE.read_text())["strat-creator-eval"]
+    posting = next(i for i, line in enumerate(job["script"]) if "post-github-results" in line)
+    reraised = next(
+        i for i, line in enumerate(job["script"]) if 'exit "$(cat .eval-exit-code)"' in line
+    )
+
+    assert reraised > posting

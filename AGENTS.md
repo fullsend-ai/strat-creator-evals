@@ -70,8 +70,10 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
 1. **The summary is confidentiality-constrained and cases are pseudonymized.** The
    target repo is public and the cases are real internal RFEs, so even a case
    identifier cannot be published as-is — see below.
-1. **The job does not re-raise the eval's exit code.** It is recorded, logged and
-   reported in the PR comment; the job stays green.
+1. **Threshold FAIL and process failure are separate.** `run_eval` does not put a
+   threshold breach in its exit code, so a completed evaluation can report FAIL
+   while its job stays green. Provisioning or execution failures return nonzero;
+   CI records that status, posts the fallback result, then re-raises it.
 1. **No `generate-jira-cases`.** There is no real-Jira mode here.
 
 ## Confidentiality

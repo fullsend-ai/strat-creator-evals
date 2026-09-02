@@ -423,9 +423,11 @@ strat-creator-eval:
     - curl --silent "https://gitlab.com/gitlab-org/incubation-engineering/mobile-devops/download-secure-files/-/raw/main/installer" | bash
     - EVAL_EXIT_CODE="$(cat .eval-exit-code)" post-github-results
 
-    # The eval's own exit code is deliberately NOT re-raised here. It is reported
-    # in the log above and in the PR comment; the job itself stays green so a
-    # long eval that stumbled on one case does not read as broken CI.
+    # run_eval keeps threshold FAIL separate from process failure: a completed
+    # evaluation returns zero even when its judged verdict is FAIL. Re-raise the
+    # recorded status so provisioning and execution failures make CI red while a
+    # completed evaluation remains green long enough to report its verdict.
+    - exit "$(cat .eval-exit-code)"
 
   tags:
     - aipcc-small-x86_64

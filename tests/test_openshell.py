@@ -66,8 +66,10 @@ class TestCreate:
             openshell.provider.PROVIDER_NAME,
             "--from",
             "quay.io/example/img:latest",
+            "--detach",
             "--",
-            "true",
+            "sleep",
+            "infinity",
         ]
 
     def test_no_image_omits_the_from_flag(self, calls, monkeypatch):
