@@ -1,5 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:base"],
-  "minimumReleaseAge": "3 days"
+  "minimumReleaseAge": "3 days",
+  "packageRules": [
+    {
+      "description": "The OpenShell image is validated and repinned manually",
+      "matchPackageNames": ["quay.io/aipcc/agentic-ci/openshell"],
+      "enabled": false
+    }
+  ]
 }
