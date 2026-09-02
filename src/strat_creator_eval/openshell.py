@@ -22,6 +22,7 @@ bundle together with the per-sandbox work and why they can't be reused here.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -29,8 +30,10 @@ import tempfile
 import time
 from typing import TYPE_CHECKING, Any
 
+import yaml
 from agentic_ci.backends.openshell import gateway, provider
-from agentic_ci.backends.openshell.policy import resolve_endpoints
+from agentic_ci.backends.openshell.policy import build_credential_binding_patch, resolve_endpoints
+from agentic_ci.backends.openshell.sandbox import AGENT_BINARY_PATHS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -39,10 +42,6 @@ if TYPE_CHECKING:
 # Where the sourced env script lands inside every sandbox. Matches
 # OpenShellBackend._ENV_SCRIPT — the harness scripts source this path.
 ENV_SCRIPT = "/tmp/.agentic-ci-env.sh"
-
-# The two binaries agentic-ci's own _apply_policy names. Kept identical so a
-# sandbox created here is policy-equivalent to one created by the backend.
-_DEFAULT_BINARIES = ("/usr/local/bin/claude", "/usr/bin/opencode")
 
 
 def ensure_host_services(auth_mode: str) -> None:
@@ -124,12 +123,52 @@ class Sandbox:
         if not endpoints:
             return
         args = ["openshell", "policy", "update", "--wait"]
-        for binary in _DEFAULT_BINARIES:
+        for binary in AGENT_BINARY_PATHS:
             args.extend(["--binary", binary])
         for endpoint in endpoints:
             args.extend(["--add-endpoint", endpoint])
         args.append(self.name)
         subprocess.run(args, check=True)
+        self._apply_credential_bindings()
+
+    def _apply_credential_bindings(self) -> None:
+        """Bind GCP policy endpoints to the shared provider for this shard."""
+        result = subprocess.run(
+            ["openshell", "policy", "get", "--base", "-o", "json", self.name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return
+        try:
+            policy = json.loads(result.stdout)
+        except (TypeError, json.JSONDecodeError):
+            return
+        patched = build_credential_binding_patch(policy)
+        if patched is None:
+            return
+
+        path = ""
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as handle:
+                yaml.safe_dump(patched, handle, default_flow_style=False)
+                path = handle.name
+            subprocess.run(
+                [
+                    "openshell",
+                    "policy",
+                    "set",
+                    "--wait",
+                    "--policy",
+                    path,
+                    self.name,
+                ],
+                check=True,
+            )
+        finally:
+            if path:
+                os.unlink(path)
 
     def delete(self) -> None:
         """Delete the sandbox if it exists. Never raises."""

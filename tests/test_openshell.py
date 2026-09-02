@@ -6,6 +6,7 @@ its name is the exact failure that makes sharding silently address the wrong
 container.
 """
 
+import json
 import subprocess
 
 import pytest
@@ -84,7 +85,7 @@ class TestCreate:
 
         Sandbox("ci-1").create()
 
-        policy = calls[-1]
+        policy = next(argv for argv in calls if argv[:3] == ["openshell", "policy", "update"])
         assert policy[:4] == ["openshell", "policy", "update", "--wait"]
         assert policy[-1] == "ci-1"
         assert "example.com:443:full" in policy
@@ -94,6 +95,36 @@ class TestCreate:
         monkeypatch.setattr(openshell, "resolve_endpoints", lambda _: [])
         Sandbox("ci").create()
         assert len(calls) == 1
+
+    def test_gcp_endpoints_are_bound_to_the_provider_per_sandbox(self, monkeypatch):
+        written = {}
+        policy = {
+            "policy": {
+                "network_policies": {"api": {"endpoints": [{"host": "aiplatform.googleapis.com"}]}}
+            }
+        }
+
+        def fake_run(args, **_kwargs):
+            if args[:4] == ["openshell", "policy", "get", "--base"]:
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(policy), stderr="")
+            if args[:3] == ["openshell", "policy", "set"]:
+                import yaml
+
+                written["name"] = args[-1]
+                written["policy"] = yaml.safe_load(open(args[args.index("--policy") + 1]))
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(openshell.subprocess, "run", fake_run)
+        monkeypatch.setattr(
+            openshell, "resolve_endpoints", lambda _: ["aiplatform.googleapis.com:443:read-write"]
+        )
+
+        Sandbox("ci-3").create()
+
+        endpoint = written["policy"]["network_policies"]["api"]["endpoints"][0]
+        assert written["name"] == "ci-3"
+        assert endpoint["credential_binding"] == {"provider": openshell.provider.PROVIDER_NAME}
+        assert endpoint["allow_uninspected_credentials"] is True
 
 
 class TestDelete:
