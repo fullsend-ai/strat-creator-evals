@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -100,6 +101,9 @@ class TestNormalizeAipccEnv:
         key = tmp_path / "sa.json"
         key.write_text(json.dumps({"type": "service_account"}))
         monkeypatch.setenv("AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY", str(key))
+        monkeypatch.setenv("GCP_SERVICE_ACCOUNT_KEY", "wrong-key")
+        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "wrong-key")
+        monkeypatch.setenv("GCLOUD_CREDENTIALS", '{"type":"service_account"}')
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.delenv("AIPCC_CICD_GCP_PROJECT_ID", raising=False)
 
@@ -107,14 +111,21 @@ class TestNormalizeAipccEnv:
 
         adc = tmp_path / ".config" / "gcloud" / "application_default_credentials.json"
         assert json.loads(adc.read_text())["type"] == "service_account"
+        assert os.environ["GCP_SERVICE_ACCOUNT_KEY"] == str(key)
+        assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == str(key)
+        assert "GCLOUD_CREDENTIALS" not in os.environ
 
     def test_sets_the_vertex_project(self, monkeypatch):
         monkeypatch.delenv("AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY", raising=False)
         monkeypatch.setenv("AIPCC_CICD_GCP_PROJECT_ID", "proj-123")
+        monkeypatch.setenv("GCP_PROJECT_ID", "wrong-project")
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "also-wrong")
         _normalize_aipcc_env()
         import os
 
         assert os.environ["ANTHROPIC_VERTEX_PROJECT_ID"] == "proj-123"
+        assert os.environ["GCP_PROJECT_ID"] == "proj-123"
+        assert os.environ["GOOGLE_CLOUD_PROJECT"] == "proj-123"
 
     def test_tolerates_a_missing_key_file(self, monkeypatch):
         monkeypatch.setenv("AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY", "/nonexistent/sa.json")

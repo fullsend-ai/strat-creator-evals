@@ -51,23 +51,26 @@ def _discover_quick_cases(workdir: str, count: int, config: str = _DEFAULT_CONFI
 def _normalize_aipcc_env() -> None:
     """Normalize AIPCC CI/CD group-level variables for the OpenShell backend.
 
-    Handles AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY (a GitLab File variable whose
-    value is a path) by copying it to the gcloud ADC location so the OpenShell
-    provider can read it.
-
-    Sets ANTHROPIC_VERTEX_PROJECT_ID from AIPCC_CICD_GCP_PROJECT_ID so the
-    harness uses the correct Vertex AI project.
+    Promote the configured AIPCC key and project together under every canonical
+    name used by agentic-ci and the Vertex client. GitLab project/group variables
+    outrank YAML aliases, so doing this at runtime prevents a higher-precedence
+    key from being paired with the AIPCC project.
     """
     sa_key = os.environ.get("AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY", "")
     if sa_key and os.path.isfile(sa_key):
         import shutil
 
+        os.environ["GCP_SERVICE_ACCOUNT_KEY"] = sa_key
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = sa_key
+        os.environ.pop("GCLOUD_CREDENTIALS", None)
         adc_path = os.path.expanduser("~/.config/gcloud/application_default_credentials.json")
         os.makedirs(os.path.dirname(adc_path), exist_ok=True)
         shutil.copy2(sa_key, adc_path)
 
     project_id = os.environ.get("AIPCC_CICD_GCP_PROJECT_ID", "")
     if project_id:
+        os.environ["GCP_PROJECT_ID"] = project_id
+        os.environ["GOOGLE_CLOUD_PROJECT"] = project_id
         os.environ["ANTHROPIC_VERTEX_PROJECT_ID"] = project_id
 
 
