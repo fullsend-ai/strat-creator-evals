@@ -966,7 +966,7 @@ def run_eval(
     try:
         for sb in sandboxes:
             before = _free_disk_gb()
-            elapsed = sb.provision(image=image, workdir=workdir)
+            elapsed = sb.provision(image=image, workdir=workdir, auth_mode=harness.auth_mode)
             free = _free_disk_gb()
             deltas.append(before - free)
             print(

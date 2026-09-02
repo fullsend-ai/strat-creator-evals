@@ -33,7 +33,7 @@ class TestNaming:
         """The regression this whole module exists to prevent: agentic-ci's
         wrapper hardcodes "ci", so a shard that slipped through it would
         address the primary sandbox instead of its own."""
-        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _: [])
+        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _, **_kwargs: [])
         sb = Sandbox("ci-3")
 
         sb.exists()
@@ -51,7 +51,7 @@ class TestNaming:
 class TestCreate:
     def test_argv_matches_what_agentic_ci_would_build(self, calls, monkeypatch):
         """Kept identical so a single-shard run is the run it always was."""
-        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _: [])
+        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _, **_kwargs: [])
 
         Sandbox("ci").create(image="quay.io/example/img:latest")
 
@@ -74,14 +74,16 @@ class TestCreate:
         ]
 
     def test_no_image_omits_the_from_flag(self, calls, monkeypatch):
-        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _: [])
+        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _, **_kwargs: [])
         Sandbox("ci").create()
         assert "--from" not in calls[0]
 
     def test_policy_is_applied_per_sandbox(self, calls, monkeypatch):
         """Policy is sandbox-scoped, so every shard needs its own update or
         its judges lose egress."""
-        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _: ["example.com:443:full"])
+        monkeypatch.setattr(
+            openshell, "resolve_endpoints", lambda _, **_kwargs: ["example.com:443:full"]
+        )
 
         Sandbox("ci-1").create()
 
@@ -92,7 +94,7 @@ class TestCreate:
         assert "/usr/local/bin/claude" in policy
 
     def test_no_endpoints_skips_the_policy_call(self, calls, monkeypatch):
-        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _: [])
+        monkeypatch.setattr(openshell, "resolve_endpoints", lambda _, **_kwargs: [])
         Sandbox("ci").create()
         assert len(calls) == 1
 
@@ -115,16 +117,21 @@ class TestCreate:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
         monkeypatch.setattr(openshell.subprocess, "run", fake_run)
-        monkeypatch.setattr(
-            openshell, "resolve_endpoints", lambda _: ["aiplatform.googleapis.com:443:read-write"]
-        )
+        seen = {}
 
-        Sandbox("ci-3").create()
+        def endpoints(_path, **kwargs):
+            seen.update(kwargs)
+            return ["aiplatform.googleapis.com:443:read-write"]
+
+        monkeypatch.setattr(openshell, "resolve_endpoints", endpoints)
+
+        Sandbox("ci-3").create(auth_mode="vertex")
 
         endpoint = written["policy"]["network_policies"]["api"]["endpoints"][0]
         assert written["name"] == "ci-3"
         assert endpoint["credential_binding"] == {"provider": openshell.provider.PROVIDER_NAME}
         assert endpoint["allow_uninspected_credentials"] is True
+        assert seen["auth_mode"] == "vertex"
 
 
 class TestDelete:

@@ -92,7 +92,7 @@ class Sandbox:
             == 0
         )
 
-    def create(self, image: str | None = None) -> None:
+    def create(self, image: str | None = None, auth_mode: str | None = None) -> None:
         """Create the sandbox and apply the network policy to it.
 
         Policy is applied per sandbox, so this runs once per shard. The
@@ -116,10 +116,10 @@ class Sandbox:
         # stay alive while the runner uploads files and executes eval steps.
         args.extend(["--detach", "--", "sleep", "infinity"])
         subprocess.run(args, check=True)
-        self._apply_policy()
+        self._apply_policy(auth_mode)
 
-    def _apply_policy(self) -> None:
-        endpoints = resolve_endpoints(None)
+    def _apply_policy(self, auth_mode: str | None) -> None:
+        endpoints = resolve_endpoints(None, auth_mode=auth_mode)
         if not endpoints:
             return
         args = ["openshell", "policy", "update", "--wait"]
@@ -311,7 +311,7 @@ class Sandbox:
 
     # --- provisioning ------------------------------------------------------
 
-    def provision(self, *, image: str | None, workdir: str) -> float:
+    def provision(self, *, image: str | None, workdir: str, auth_mode: str) -> float:
         """Create the sandbox and upload the workdir. Returns seconds taken.
 
         Timed because this is the per-shard fixed cost that decides how wide
@@ -321,6 +321,6 @@ class Sandbox:
         copy of the workspace.
         """
         started = time.monotonic()
-        self.create(image=image)
+        self.create(image=image, auth_mode=auth_mode)
         self.upload(workdir)
         return time.monotonic() - started
