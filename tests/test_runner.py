@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import subprocess
+from unittest import mock
 
 import pytest
 
@@ -484,43 +485,48 @@ class TestReportPolicyDenials:
         assert "/usr/bin/python3.12" in out
 
 
-class TestInstallHarness:
-    """The openshell image ships uv and has no pip on PATH."""
+class TestSandboxDependencies:
+    def test_installs_with_each_sandbox_python(self):
+        sb = mock.Mock(name="strat-eval-0")
+        sb.name = "strat-eval-0"
+        runner._install_sandbox_dependencies(sb, "/sandbox/workspace")
+        workdir, command = sb.exec_in_workdir.call_args.args
+        assert workdir == "/sandbox/workspace"
+        assert "uv pip install --python python3" in command
+        assert "'anthropic[vertex]' .eval-harness" in command
 
-    def _run(self, tmp_path, monkeypatch, returncode=0):
-        (tmp_path / ".eval-harness").mkdir()
+
+class TestAllowUvPackageNetwork:
+    def _sandbox(self, stdout="/usr/local/bin/uv\n/opt/uv/bin/uv\n"):
+        sb = mock.Mock()
+        sb.name = "strat-eval-3"
+        sb.exec_raw.return_value = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+        return sb
+
+    def test_allowlists_invoked_and_resolved_uv(self, monkeypatch):
+        sb = self._sandbox()
         calls = []
+        monkeypatch.setattr(runner.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
+        runner._allow_uv_package_network(sb)
+        binaries = [calls[0][i + 1] for i, arg in enumerate(calls[0]) if arg == "--binary"]
+        assert binaries == ["/opt/uv/bin/uv", "/usr/local/bin/uv"]
+        assert calls[0][-1] == "strat-eval-3"
 
-        def fake_run(cmd, **kwargs):
-            calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr="boom")
-
-        monkeypatch.setattr(runner.subprocess, "run", fake_run)
-        return calls
-
-    def test_installs_with_uv_not_pip(self, tmp_path, monkeypatch):
-        calls = self._run(tmp_path, monkeypatch)
-        runner._install_harness(str(tmp_path))
-        assert len(calls) == 1
-        assert calls[0][:4] == ["uv", "pip", "install", "--target"]
-
-    def test_creates_target_dir(self, tmp_path, monkeypatch):
-        self._run(tmp_path, monkeypatch)
-        runner._install_harness(str(tmp_path))
-        assert (tmp_path / ".python-packages").is_dir()
-
-    def test_skips_when_harness_missing(self, tmp_path, monkeypatch):
+    def test_grants_only_package_endpoints(self, monkeypatch):
+        sb = self._sandbox()
         calls = []
-        monkeypatch.setattr(runner.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
-        runner._install_harness(str(tmp_path))
-        assert calls == []
+        monkeypatch.setattr(runner.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
+        runner._allow_uv_package_network(sb)
+        endpoints = [calls[0][i + 1] for i, arg in enumerate(calls[0]) if arg == "--add-endpoint"]
+        assert endpoints == [
+            "pypi.org:443:read-only",
+            "files.pythonhosted.org:443:read-only",
+        ]
 
-    def test_raises_on_failure(self, tmp_path, monkeypatch, capsys):
-        self._run(tmp_path, monkeypatch, returncode=1)
-        with pytest.raises(subprocess.CalledProcessError):
-            runner._install_harness(str(tmp_path))
-        # The reason must reach the log — capture_output otherwise hides it.
-        assert "boom" in capsys.readouterr().err
+    def test_fails_clearly_when_uv_is_missing(self):
+        sb = self._sandbox(stdout="")
+        with pytest.raises(RuntimeError, match="uv was not found inside sandbox strat-eval-3"):
+            runner._allow_uv_package_network(sb)
 
 
 class TestRunEvalGuards:

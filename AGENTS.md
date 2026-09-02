@@ -24,11 +24,11 @@ GitHub Actions → GitLab pipeline trigger API
   Clone strat-creator @ PR SHA → workspace/
   Build eval/dataset/cases/ from strat-pipeline-data (host-side, creds never in sandbox)
   Stage eval/.assets/ (assess-strat + architecture-context) host-side
-  Install anthropic[vertex] → workspace/.python-packages/
   Clone agent-eval-harness → workspace/.eval-harness/
   Patch workspace/eval/eval.yaml with runner.env (auth, proxy, TLS)
         ↓
 [OpenShell sandbox — no GitHub credentials, no data-repo token]
+  Install anthropic[vertex] and the harness per shard for its Python ABI
   runner.py orchestrates 6 steps via direct script invocation:
     1. workspace.py — prepare workspace
     2. execute.py  — run the refine → review pipeline (execution.steps, NO --skill)
@@ -365,6 +365,10 @@ Failing to format first will cause `ruff format --check` to fail in CI.
 - Per-binary egress is a separate mechanism and does work: `_allow_python_network()`
   in runner.py shells out to `openshell policy update --binary … --add-endpoint …`,
   which is what lets score.py's judges reach Vertex AI.
+- Sandbox dependencies: each shard installs `anthropic[vertex]` and the local
+  harness into `workspace/.python-packages/` using its own `uv` and `python3`.
+  Only the `uv` binary receives read-only access to PyPI's package endpoints;
+  evaluated Python code receives no additional egress.
 - The harness clone must be recent enough for `execution.steps` (harness PR #172)
   and the native `agent:` judge (PR #170). Both are on `main`. Pin the clone for a
   comparison series — harness changes move step semantics and judge behaviour

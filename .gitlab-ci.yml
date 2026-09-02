@@ -280,11 +280,6 @@ strat-creator-eval:
     # failure surfaces in setup instead of halfway through case 1.
     - (cd workspace && bash eval/scripts/stage-assets.sh)
 
-    # Install anthropic SDK into workspace so score.py can import it inside
-    # the sandbox. The workspace is mounted at /sandbox/workspace/ inside
-    # the sandbox, so PYTHONPATH must point there.
-    - uv pip install --target workspace/.python-packages "anthropic[vertex]"
-
     # Clone agent-eval-harness into the workspace for direct script invocation.
     # It must be recent enough to support execution.steps (PR #172) and the
     # native agent: judge (PR #170) — both are on main, so a depth-1 clone of

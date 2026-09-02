@@ -20,7 +20,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -329,28 +328,14 @@ def _warn_if_no_summary(sb: Sandbox, sandbox_workdir: str) -> None:
         )
 
 
-def _install_harness(workdir: str) -> None:
-    """Install agent-eval-harness into .python-packages/ for sandbox use."""
-    harness_dir = Path(workdir) / ".eval-harness"
-    pkg_dir = Path(workdir) / ".python-packages"
-    if not harness_dir.exists():
-        print("WARNING: .eval-harness not found, skipping install", flush=True)
-        return
-    pkg_dir.mkdir(parents=True, exist_ok=True)
-    print("  Installing agent-eval-harness...", flush=True)
-    # uv, not bare pip: the openshell image ships uv but has no pip on PATH.
-    # The CI before_script already installs anthropic[vertex] into this same
-    # --target directory the same way.
-    result = subprocess.run(
-        ["uv", "pip", "install", "--target", str(pkg_dir), str(harness_dir)],
-        capture_output=True,
-        text=True,
+def _install_sandbox_dependencies(sb: Sandbox, sandbox_workdir: str) -> None:
+    """Install the SDK and harness for this shard's Python ABI."""
+    print(f"  [{sb.name}] Installing sandbox dependencies...", flush=True)
+    sb.exec_in_workdir(
+        sandbox_workdir,
+        "uv pip install --python python3 --target .python-packages "
+        "'anthropic[vertex]' .eval-harness",
     )
-    if result.returncode != 0:
-        # capture_output swallows the reason; surface it or this is undebuggable.
-        print(result.stdout, flush=True)
-        print(result.stderr, file=sys.stderr, flush=True)
-        raise subprocess.CalledProcessError(result.returncode, result.args)
 
 
 def _build_summary_prompt(
@@ -482,6 +467,39 @@ _VERTEX_AI_ENDPOINTS = [
     "*.aiplatform.googleapis.com:443:read-write",
     "oauth2.googleapis.com:443:read-write",
 ]
+
+# Package installation is performed by uv, not Python. Restricting these
+# existing default endpoints to uv avoids granting evaluated code new egress.
+_PYPI_ENDPOINTS = [
+    "pypi.org:443:read-only",
+    "files.pythonhosted.org:443:read-only",
+]
+
+_RESOLVE_UV_CMD = 'p="$(command -v uv)"; printf "%s\\n" "$p"; readlink -f "$p" 2>/dev/null'
+
+
+def _resolve_uv_binaries(sb: Sandbox) -> list[str]:
+    """Return the invoked and kernel-resolved uv paths inside one shard."""
+    result = sb.exec_raw(["bash", "-c", _RESOLVE_UV_CMD], capture=True, check=False)
+    paths = sorted({line.strip() for line in result.stdout.splitlines() if line.startswith("/")})
+    if not paths:
+        raise RuntimeError(
+            f"uv was not found inside sandbox {sb.name} "
+            f"(rc={result.returncode}, stderr={result.stderr.strip()!r})"
+        )
+    return paths
+
+
+def _allow_uv_package_network(sb: Sandbox) -> None:
+    """Allow only this shard's uv binary to download packages from PyPI."""
+    args = ["openshell", "policy", "update", "--wait"]
+    for binary in _resolve_uv_binaries(sb):
+        args.extend(["--binary", binary])
+    for endpoint in _PYPI_ENDPOINTS:
+        args.extend(["--add-endpoint", endpoint])
+    args.append(sb.name)
+    subprocess.run(args, check=True)
+
 
 _PYTHON_SYMLINK = "/usr/bin/python3"
 
@@ -909,8 +927,6 @@ def run_eval(
     else:
         print(f"  Thresholds: none configured in {config}", flush=True)
 
-    _install_harness(workdir)
-
     harness = create_harness("claude-code")
 
     case_groups = shard_mod.plan_shards(cases, shards)
@@ -960,6 +976,8 @@ def run_eval(
             )
             _trust_workspace(sb, sandbox_workdir)
             sb.write_env_script(env_lines, extra_env, model)
+            _allow_uv_package_network(sb)
+            _install_sandbox_dependencies(sb, sandbox_workdir)
     except BaseException:
         # Provisioning sits outside the main try/finally, so without this a
         # failure on shard 5 of 8 leaves four containers holding runner disk
