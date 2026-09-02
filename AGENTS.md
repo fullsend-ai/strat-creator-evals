@@ -344,7 +344,7 @@ Failing to format first will cause `ruff format --check` to fail in CI.
 - The runner is always installed from the checkout (`uv pip install --system .`),
   so a pipeline runs the code on the branch it was started from.
 - CI jobs run in `quay.io/aipcc/agentic-ci/openshell`, **pinned by digest**
-  (`sha256:2614a20f…`, = tag `0.3.35`, supervisor `v0.0.95-rhaiv.0`). `:latest`
+  (`sha256:e28b6bfe…`, supervisor `v0.0.112-rhaiv.0`). `:latest`
   there is a per-commit build of openshell's `main`, not a release channel — see
   the comment on the `image:` key for what floating on it cost us on 2026-08-11.
   Bump the digest deliberately, and read the supervisor commit range first.
