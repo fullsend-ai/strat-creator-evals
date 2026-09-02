@@ -19,7 +19,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "agentic-ci==0.2.25",
+    "agentic-ci>=0.3.45",
     "pyyaml>=6.0",
     "PyJWT[crypto]>=2.0",
     "requests>=2.28",
