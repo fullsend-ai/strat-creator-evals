@@ -3,8 +3,6 @@ stages:
   - eval
 
 variables:
-  GCP_SERVICE_ACCOUNT_KEY: $AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY
-  GCP_PROJECT_ID: $AIPCC_CICD_GCP_PROJECT_ID
   # These variables are shown in the GitLab "Run Pipeline" UI form so eval can
   # be kicked off manually by entering just the PR number.
   EVAL_CONFIG:
