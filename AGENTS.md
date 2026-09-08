@@ -25,7 +25,7 @@ GitHub Actions → GitLab pipeline trigger API
   Build eval/dataset/cases/ from strat-pipeline-data (host-side, creds never in sandbox)
   Stage eval/.assets/ (assess-strat + architecture-context) host-side
   Clone agent-eval-harness → workspace/.eval-harness/
-  Patch workspace/eval/eval.yaml with runner.env (auth, proxy, TLS)
+  Patch workspace/eval/strat-refine.yaml with runner.env (auth, proxy, TLS)
         ↓
 [OpenShell sandbox — no GitHub credentials, no data-repo token]
   Install anthropic[vertex] and the harness per shard for its Python ABI
@@ -46,7 +46,7 @@ GitHub Actions → GitLab pipeline trigger API
 
 These are the places where copying rfe-creator-eval verbatim would be wrong:
 
-1. **Multi-step, no skill.** strat's `eval/eval.yaml` uses `execution.mode: case` with
+1. **Multi-step, no skill.** strat's `eval/strat-refine.yaml` uses `execution.mode: case` with
    `execution.steps` (`refine` → `strategy-refine`, `review` → `strategy-review`).
    There is no top-level `skill:`, so `execute.py` must be invoked **without**
    `--skill` (the two are mutually exclusive), and the run cannot be named after a
@@ -61,7 +61,7 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
    `eval/scripts/stage-assets.sh` runs host-side too. The clone authenticates
    with `CI_JOB_TOKEN` — strat-pipeline-data allowlists this project for it —
    and falls back to `STRAT_DATA_TOKEN` if that allowlist entry goes away.
-1. **Config lives under `eval/`.** `EVAL_CONFIG` defaults to `eval/eval.yaml`, and
+1. **Config lives under `eval/`.** `EVAL_CONFIG` defaults to `eval/strat-refine.yaml`, and
    `dataset.path` resolves against the **config's directory**, not the workdir — see
    `cli._discover_quick_cases`.
 1. **Quick mode is one case, not two,** and does not lower effort. A strat case is
@@ -106,7 +106,7 @@ internal RFE and strategy content. Therefore:
 | `GITHUB_REPO` | `_CI_ENV_VARS` | Labels results (read-only context) |
 | `GITHUB_SHA` | `_CI_ENV_VARS` | Labels results (read-only context) |
 | `GITHUB_HEAD_REF` | `_CI_ENV_VARS` | Labels results (read-only context) |
-| `GCP_SA_ACCESS_TOKEN` | `runner.env` (eval.yaml patch) | Vertex AI auth for subprocess |
+| `GCP_SA_ACCESS_TOKEN` | `runner.env` (strat-refine.yaml patch) | Vertex AI auth for subprocess |
 | `ANTHROPIC_VERTEX_PROJECT_ID` | `runner.env` | Vertex AI project for subprocess |
 | `HTTP_PROXY` / `HTTPS_PROXY` | `runner.env` | Sandbox routes traffic through proxy |
 | `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` | `runner.env` | TLS for sandbox proxy's custom CA |
@@ -120,7 +120,7 @@ internal RFE and strategy content. Therefore:
 
 - `_CI_ENV_VARS` in `runner.py` — sets vars on the parent sandbox process via
   `create_backend(extra_env=...)`. Only read-only GitHub context goes here.
-- `runner.env` in eval.yaml — injected by the CI `before_script` Python patch.
+- `runner.env` in strat-refine.yaml — injected by the CI `before_script` Python patch.
   Bypasses the eval harness `_SAFE_ENV_KEYS` filter so the `claude --print`
   subprocess gets auth, proxy, and TLS vars.
 
@@ -180,8 +180,8 @@ Optional:
 - `STRAT_DATA_TOKEN` — fallback read token for it (masked), if the `CI_JOB_TOKEN`
   allowlist entry on strat-pipeline-data is ever removed
 - `MODEL` — replaces **all three** model roles (`skill`, `subagent`, `judge`) via a
-  `before_script` patch of the checkout's eval.yaml. **Defaults to
-  `claude-opus-4-6`** in the CI variables block, not to blank: eval.yaml pins the
+  `before_script` patch of the checkout's strat-refine.yaml. **Defaults to
+  `claude-opus-4-6`** in the CI variables block, not to blank: strat-refine.yaml pins the
   judge to `claude-opus-4-8`, which 404s on this Vertex project (2026-08-11 — all
   four rubric dimensions scored `n/a`). Blanking it restores that failure. Remove
   the default once the project can reach the pinned judge.
@@ -190,8 +190,8 @@ Optional:
   passing flags is necessary, not stylistic: `--model` reaches `models.skill`
   only, `execute.py` resolves the subagent as `--subagent-model > models.subagent > skill model`, and `score.py` resolves the judge as
   `per-judge model: > models.judge > $EVAL_JUDGE_MODEL` with no `--model` in the
-  chain — so the other two fall back to eval.yaml's pins. Do not add a second
-  model variable; the judge/skill split in eval.yaml is inherited from
+  chain — so the other two fall back to strat-refine.yaml's pins. Do not add a second
+  model variable; the judge/skill split in strat-refine.yaml is inherited from
   model-compare, where the grader is held fixed while the candidate varies. Here
   the code under test varies and the model does not.
 

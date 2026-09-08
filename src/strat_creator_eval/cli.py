@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 from strat_creator_eval.print_config import print_config
 
-_DEFAULT_CONFIG = "eval/eval.yaml"
+_DEFAULT_CONFIG = "eval/strat-refine.yaml"
 _DEFAULT_MODEL = "claude-opus-4-6"
 
 # One case, not two. A strat case is two opus steps (refine forks a subagent,
@@ -24,7 +24,7 @@ def _list_cases(workdir: str, config: str = _DEFAULT_CONFIG) -> list[str]:
 
     ``dataset.path`` resolves against the directory holding the eval config,
     not the repo root (agent_eval.config.EvalConfig.resolve_path). strat-creator
-    keeps its config at ``eval/eval.yaml`` with ``path: dataset/cases``, so
+    keeps its config at ``eval/strat-refine.yaml`` with ``path: dataset/cases``, so
     joining against the workdir would look in the wrong place and silently
     return no cases — which reads as "quick mode found nothing" and runs the
     full 24-case set.

@@ -12,14 +12,14 @@ class TestRenderConfig:
             assert f"{label}:" in out
 
     def test_says_when_the_models_came_from_the_config(self):
-        """A blank MODEL is the normal case — every role keeps eval.yaml's pin —
-        so it must not read as a missing value."""
-        assert "<from eval.yaml>" in render_config({})
+        """A blank MODEL is the normal case — every role keeps strat-refine.yaml's
+        pin — so it must not read as a missing value."""
+        assert "<from strat-refine.yaml>" in render_config({})
 
     def test_uses_defaults_for_unset_values(self):
         out = render_config({})
         assert "EVAL_CONFIG:" in out
-        assert "eval/eval.yaml" in out
+        assert "eval/strat-refine.yaml" in out
         assert "STRAT_DATA_SUBDIR" in out
         assert "RHAISTRAT" in out
 
