@@ -51,7 +51,7 @@ _CI_ENV_VARS = [
 
 _DEFAULT_IMAGE = "quay.io/aipcc/agentic-ci/claude-sandbox:latest"
 _DEFAULT_MODEL = "claude-opus-4-6"
-_DEFAULT_CONFIG = "eval/eval.yaml"
+_DEFAULT_CONFIG = "eval/strat-refine.yaml"
 
 # Sandbox naming. A single-shard run keeps the name agentic-ci would have used,
 # so nothing about the existing path changes; shards get a suffix.

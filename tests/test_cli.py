@@ -29,7 +29,7 @@ dataset:
 """
 
 
-def _make_workspace(tmp_path, cases=(), config="eval/eval.yaml", body=_EVAL_YAML):
+def _make_workspace(tmp_path, cases=(), config="eval/strat-refine.yaml", body=_EVAL_YAML):
     eval_yaml = tmp_path / config
     eval_yaml.parent.mkdir(parents=True, exist_ok=True)
     eval_yaml.write_text(body)
@@ -177,7 +177,7 @@ class TestMain:
     def test_defaults_the_eval_config(self, tmp_path, patched_run_eval):
         _make_workspace(tmp_path)
         main(["--workdir", str(tmp_path)])
-        assert patched_run_eval["config"] == "eval/eval.yaml"
+        assert patched_run_eval["config"] == "eval/strat-refine.yaml"
 
     def test_does_not_override_effort(self, tmp_path, patched_run_eval):
         """A strat case is scored on strategy quality by a held-constant judge,
@@ -194,7 +194,7 @@ class TestShardResolution:
     @staticmethod
     def _dataset(tmp_path, count):
         (tmp_path / "eval").mkdir(parents=True, exist_ok=True)
-        (tmp_path / "eval" / "eval.yaml").write_text(
+        (tmp_path / "eval" / "strat-refine.yaml").write_text(
             "name: strat-creator-eval\ndataset:\n  path: dataset/cases\n"
         )
         cases = tmp_path / "eval" / "dataset" / "cases"
@@ -255,7 +255,7 @@ class TestShardResolution:
         all, i.e. every case on one sandbox — a full run from a command that
         asked for twelve."""
         (tmp_path / "eval").mkdir()
-        (tmp_path / "eval" / "eval.yaml").write_text("name: strat-creator-eval\n")
+        (tmp_path / "eval" / "strat-refine.yaml").write_text("name: strat-creator-eval\n")
 
         rc, seen = self._run(monkeypatch, tmp_path, ["--shards", "12"])
 
@@ -266,7 +266,7 @@ class TestShardResolution:
         """The same hole reached through quick mode: discovery returns [], not
         None, so a check on `is None` alone would let it through."""
         (tmp_path / "eval").mkdir()
-        (tmp_path / "eval" / "eval.yaml").write_text("name: strat-creator-eval\n")
+        (tmp_path / "eval" / "strat-refine.yaml").write_text("name: strat-creator-eval\n")
 
         rc, seen = self._run(monkeypatch, tmp_path, ["--quick", "--shards", "12"])
 

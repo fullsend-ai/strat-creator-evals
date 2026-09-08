@@ -6,25 +6,25 @@ variables:
   # These variables are shown in the GitLab "Run Pipeline" UI form so eval can
   # be kicked off manually by entering just the PR number.
   EVAL_CONFIG:
-    value: "eval/eval.yaml"
+    value: "eval/strat-refine.yaml"
     description: "Eval config file inside the strat-creator checkout"
   # Sets every model role — skill, subagent and judge — because the thing this
   # actually controls is which models the CI Vertex project can reach, and that
-  # is not a per-role property. eval.yaml pins the judge separately (a habit
-  # from model-compare, where the grader is held fixed while the candidate
+  # is not a per-role property. strat-refine.yaml pins the judge separately (a
+  # habit from model-compare, where the grader is held fixed while the candidate
   # varies); here the code under test varies and the model does not, so a pin
   # the pipeline cannot reach is just a broken run.
   #
-  # Defaulted rather than left blank because eval.yaml's judge pin
+  # Defaulted rather than left blank because strat-refine.yaml's judge pin
   # (claude-opus-4-8) 404s on this Vertex project — on 2026-08-11 that scored
   # all four rubric dimensions n/a. Blanking this falls back to those pins and
   # reproduces that. Drop the default once the project can reach the pinned
-  # judge, so eval.yaml goes back to being the single source of truth.
+  # judge, so strat-refine.yaml goes back to being the single source of truth.
   MODEL:
     value: "claude-opus-4-6"
     description: >-
       Model for every role (skill, subagent, judge). Blank falls back to
-      eval.yaml's pins.
+      strat-refine.yaml's pins.
   GITHUB_PR_NUMBER:
     value: ""
     description: "PR number from opendatahub-io/strat-creator to evaluate (required)"
@@ -305,7 +305,7 @@ strat-creator-eval:
     - |
       python3 -c "
       import os, yaml
-      eval_config = os.environ.get('EVAL_CONFIG', 'eval/eval.yaml')
+      eval_config = os.environ.get('EVAL_CONFIG', 'eval/strat-refine.yaml')
       config_path = f'workspace/{eval_config}'
       with open(config_path) as f:
           config = yaml.safe_load(f)
@@ -351,7 +351,7 @@ strat-creator-eval:
       # execute.py resolves the subagent as '--subagent-model > models.subagent >
       # skill model', and score.py resolves the judge as 'per-judge model >
       # models.judge > \$EVAL_JUDGE_MODEL' with no --model in the chain at all.
-      # Both fall back to eval.yaml, which pins them. So a MODEL that only moved
+      # Both fall back to strat-refine.yaml, which pins them. So a MODEL that only moved
       # the skill would leave two roles on models the project may not have —
       # patch the config, which is the one place all three roles read from.
       model = os.environ.get('MODEL', '').strip()

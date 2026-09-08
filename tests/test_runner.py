@@ -36,7 +36,7 @@ dataset:
 """
 
 
-def _write(tmp_path, body, config="eval/eval.yaml"):
+def _write(tmp_path, body, config="eval/strat-refine.yaml"):
     path = tmp_path / config
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
@@ -63,12 +63,12 @@ class TestReadEvalName:
     def test_ignores_a_name_defaulted_from_the_filename(self, tmp_path):
         """The harness treats name == stem as auto-defaulted and falls through
         to the path, so eval/eval.yaml with name: eval must become "eval"."""
-        _write(tmp_path, "name: eval\nexecution:\n  mode: case\n")
-        assert _read_eval_name(str(tmp_path)) == "eval"
+        _write(tmp_path, "name: eval\nexecution:\n  mode: case\n", config="eval/eval.yaml")
+        assert _read_eval_name(str(tmp_path), "eval/eval.yaml") == "eval"
 
     def test_falls_back_to_the_path_when_unnamed(self, tmp_path):
         _write(tmp_path, "execution:\n  mode: case\n")
-        assert _read_eval_name(str(tmp_path)) == "eval"
+        assert _read_eval_name(str(tmp_path)) == "strat-refine"
 
     def test_nested_config_dir_names_the_run(self, tmp_path):
         _write(tmp_path, "execution:\n  mode: case\n", config="eval/robustness/eval.yaml")
@@ -83,7 +83,7 @@ class TestReadEvalName:
         assert _read_eval_name(str(tmp_path), "eval/quick.yaml") == "quick"
 
     def test_missing_config_still_resolves(self, tmp_path):
-        assert _read_eval_name(str(tmp_path)) == "eval"
+        assert _read_eval_name(str(tmp_path)) == "strat-refine"
 
 
 _THRESHOLD_YAML = """\

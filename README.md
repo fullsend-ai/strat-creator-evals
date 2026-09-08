@@ -14,7 +14,7 @@ Evals can also be triggered directly from the GitLab UI (CI/CD → Pipelines →
 
 ## What the eval measures
 
-strat-creator's `eval/eval.yaml` reproduces the production strategy pipeline as a **two-step run** (`execution.steps`: `refine` → `review`, both `--dry-run`), one case per approved RFE, and scores the refined strategy against the assess-strat rubric — Feasibility / Testability / Scope / Architecture, 0–2 each. Architecture is a grounded **agent judge** that reads the real architecture-context docs. The judge model is held constant so candidates are comparable.
+strat-creator's `eval/strat-refine.yaml` reproduces the production strategy pipeline as a **two-step run** (`execution.steps`: `refine` → `review`, both `--dry-run`), one case per approved RFE, and scores the refined strategy against the assess-strat rubric — Feasibility / Testability / Scope / Architecture, 0–2 each. Architecture is a grounded **agent judge** that reads the real architecture-context docs. The judge model is held constant so candidates are comparable.
 
 Because it is a multi-step eval there is no top-level `skill:`, so the harness files runs under the config's `name` — `eval/runs/strat-creator-eval/<run-id>`. `runner._read_eval_name` mirrors the harness's own resolution so the `--output` path the runner passes to `execute.py` matches what `score.py` and `report.py` recompute from `--run-id`.
 
@@ -53,7 +53,7 @@ The eval runs inside an [OpenShell](https://github.com/NVIDIA/OpenShell) sandbox
 
 Even with sandbox protections, evaluating a PR means executing attacker-controlled code and prompts inside the sandbox. Maintainers should understand these risks before triggering an eval:
 
-- **Prompt injection via skill content** — A malicious PR can modify SKILL.md, prompts, hook scripts, or `eval/eval.yaml` that Claude executes inside the sandbox. Claude runs with high autonomy — it can read/write sandbox files, make network calls to allowed domains, and spend inference budget. A crafted prompt could exfiltrate sandbox-visible data to an allowed domain.
+- **Prompt injection via skill content** — A malicious PR can modify SKILL.md, prompts, hook scripts, or `eval/strat-refine.yaml` that Claude executes inside the sandbox. Claude runs with high autonomy — it can read/write sandbox files, make network calls to allowed domains, and spend inference budget. A crafted prompt could exfiltrate sandbox-visible data to an allowed domain.
 
 - **The dataset is inside the sandbox** — this is the difference from rfe-creator, and the one that matters most here. The built cases are real internal RFE and strategy content, mounted into a sandbox running PR-controlled code. A malicious PR could attempt to route that content to an allowed domain, or into the summary that gets posted to a public PR. Both the eval config and the hook scripts are part of the reviewed diff.
 
@@ -77,7 +77,7 @@ Even with sandbox protections, evaluating a PR means executing attacker-controll
 
 ### Recommendations
 
-- **Review PR diffs before triggering eval** — pay special attention to `eval/eval.yaml`, `eval/scripts/stage-*.sh`, `eval/prompts/*`, SKILL.md files, and `scripts/`
+- **Review PR diffs before triggering eval** — pay special attention to `eval/strat-refine.yaml`, `eval/scripts/stage-*.sh`, `eval/prompts/*`, SKILL.md files, and `scripts/`
 - **Do not trigger evals on PRs from unknown contributors** without first reviewing the code
 - **Start with `QUICK_MODE=true`** — one case, minutes instead of hours, and it catches most setup breakage before committing to a full run
 
@@ -98,17 +98,17 @@ Optional:
 |---|---|---|
 | `STRAT_DATA_REPO` | Variable | Override the data repo; defaults to the prod `strat-pipeline-data`. No credentials in the URL |
 | `STRAT_DATA_TOKEN` | Variable (masked) | Fallback read token for it; host-side only |
-| `MODEL` | Run-pipeline form | Model for every role. Defaults to `claude-opus-4-6`; blank falls back to `eval.yaml`'s pins |
+| `MODEL` | Run-pipeline form | Model for every role. Defaults to `claude-opus-4-6`; blank falls back to `strat-refine.yaml`'s pins |
 
 ### MODEL sets every role
 
-`eval.yaml` pins three model roles — `skill` (the pipeline under test), `subagent` (its scorer and four prose reviewers) and `judge` (the rubric graders). `MODEL` replaces all three.
+`strat-refine.yaml` pins three model roles — `skill` (the pipeline under test), `subagent` (its scorer and four prose reviewers) and `judge` (the rubric graders). `MODEL` replaces all three.
 
 That is deliberate: what this variable really controls is **which models the CI Vertex project can reach**, and availability is not a per-role property. On 2026-08-11 the pinned `claude-opus-4-8` judge returned 404 and all four rubric dimensions scored `n/a` — a run that reads as a failing eval but is really no measurement at all.
 
-It therefore **defaults to `claude-opus-4-6`** rather than to blank, so the pipeline works out of the box. Blanking it in the form falls back to `eval.yaml`'s pins and reproduces the 404. Drop the default once this project can reach `claude-opus-4-8`, so `eval.yaml` goes back to being the single source of truth.
+It therefore **defaults to `claude-opus-4-6`** rather than to blank, so the pipeline works out of the box. Blanking it in the form falls back to `strat-refine.yaml`'s pins and reproduces the 404. Drop the default once this project can reach `claude-opus-4-8`, so `strat-refine.yaml` goes back to being the single source of truth.
 
-Setting only the skill model would not be enough, because `--model` reaches only one of the three. `execute.py` resolves the subagent as `--subagent-model` → `models.subagent` → skill model, and `score.py` resolves the judge as per-judge `model:` → `models.judge` → `$EVAL_JUDGE_MODEL` — with no `--model` in the chain at all. Both fall back to `eval.yaml`, which pins them. So `before_script` patches the config, which is the one place all three roles read from. A per-judge `model:` in `eval.yaml` would still win over the patch; none is set today.
+Setting only the skill model would not be enough, because `--model` reaches only one of the three. `execute.py` resolves the subagent as `--subagent-model` → `models.subagent` → skill model, and `score.py` resolves the judge as per-judge `model:` → `models.judge` → `$EVAL_JUDGE_MODEL` — with no `--model` in the chain at all. Both fall back to `strat-refine.yaml`, which pins them. So `before_script` patches the config, which is the one place all three roles read from. A per-judge `model:` in `strat-refine.yaml` would still win over the patch; none is set today.
 
 The tradeoff: with `MODEL` set — which is now the default path — the judge grades output from its own model, weaker evidence than an independent grader. Worth it when the alternative is a judge that 404s, but the job log says `judge is not independent this run` so it never surprises you in the report.
 

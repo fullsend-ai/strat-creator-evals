@@ -1,4 +1,4 @@
-"""Tests for the eval.yaml patch embedded in .gitlab-ci.yml's before_script.
+"""Tests for the strat-refine.yaml patch embedded in .gitlab-ci.yml's before_script.
 
 The patch is the only thing standing between the sandbox and an unauthenticated
 eval, and it fails silently: a judge with no credentials returns is_error with
@@ -58,7 +58,7 @@ def _ci_patch_source() -> str:
 
 
 def _run_patch(tmp_path: Path, env: dict[str, str] | None = None) -> dict:
-    config_path = tmp_path / "workspace" / "eval" / "eval.yaml"
+    config_path = tmp_path / "workspace" / "eval" / "strat-refine.yaml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(_EVAL_YAML)
     result = subprocess.run(
@@ -106,7 +106,7 @@ def test_agent_judge_gets_its_own_runner_env(tmp_path):
 
 def test_agent_judge_runner_env_is_a_distinct_object(tmp_path):
     """Sharing one dict makes yaml.dump emit an anchor/alias pair instead."""
-    dumped = tmp_path / "workspace" / "eval" / "eval.yaml"
+    dumped = tmp_path / "workspace" / "eval" / "strat-refine.yaml"
     _run_patch(tmp_path)
     text = dumped.read_text()
     assert "&id" not in text
@@ -153,7 +153,7 @@ def test_quick_mode_coexists_with_the_env_patches(tmp_path):
 
 
 def test_patch_handles_a_config_with_no_judges(tmp_path):
-    config_path = tmp_path / "workspace" / "eval" / "eval.yaml"
+    config_path = tmp_path / "workspace" / "eval" / "strat-refine.yaml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text("name: strat-creator-eval\n")
     result = subprocess.run(
