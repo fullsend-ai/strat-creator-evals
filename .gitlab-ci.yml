@@ -214,6 +214,14 @@ strat-creator-eval:
         git -C workspace checkout FETCH_HEAD
       fi
 
+      if [ ! -f workspace/eval/scripts/build_dataset.py ]; then
+        echo "ERROR: target revision is not compatible with this eval pipeline." >&2
+        echo "       Target: ${GITHUB_REPO} @ ${GITHUB_SHA:-${GITHUB_HEAD_REF:-main}}" >&2
+        echo "       The required eval dataset builder was not found." >&2
+        echo "       Update the target branch to include the expected eval assets, then retry." >&2
+        exit 1
+      fi
+
     # Build the eval dataset from the internal prod data repo. Host-side, like
     # rfe-creator's Jira mode: the credential never enters the sandbox, and the
     # internal checkout is deleted as soon as the cases are materialized — only
