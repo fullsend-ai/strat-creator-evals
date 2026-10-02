@@ -22,7 +22,6 @@ bundle together with the per-sandbox work and why they can't be reused here.
 
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import subprocess
@@ -32,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 from agentic_ci.backends.openshell import gateway, provider
-from agentic_ci.backends.openshell.policy import build_credential_binding_patch, resolve_endpoints
+from agentic_ci.backends.openshell.policy import BASE_POLICY, resolve_endpoints
 from agentic_ci.backends.openshell.sandbox import AGENT_BINARY_PATHS
 
 if TYPE_CHECKING:
@@ -112,10 +111,17 @@ class Sandbox:
         ]
         if image:
             args.extend(["--from", image])
-        # The trailing command is the sandbox's canonical main process. It must
-        # stay alive while the runner uploads files and executes eval steps.
-        args.extend(["--detach", "--", "sleep", "infinity"])
-        subprocess.run(args, check=True)
+        # OpenShell 0.1.2 rejects the sandbox image's legacy policy schema.
+        # Match agentic-ci's explicit base policy before adding network rules.
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as handle:
+            yaml.safe_dump(BASE_POLICY, handle, default_flow_style=False)
+            policy_path = handle.name
+        try:
+            args.extend(["--policy", policy_path])
+            args.extend(["--detach", "--", "sleep", "infinity"])
+            subprocess.run(args, check=True)
+        finally:
+            os.unlink(policy_path)
         self._apply_policy(auth_mode)
 
     def _apply_policy(self, auth_mode: str | None) -> None:
@@ -129,46 +135,8 @@ class Sandbox:
             args.extend(["--add-endpoint", endpoint])
         args.append(self.name)
         subprocess.run(args, check=True)
-        self._apply_credential_bindings()
-
-    def _apply_credential_bindings(self) -> None:
-        """Bind GCP policy endpoints to the shared provider for this shard."""
-        result = subprocess.run(
-            ["openshell", "policy", "get", "--base", "-o", "json", self.name],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            return
-        try:
-            policy = json.loads(result.stdout)
-        except (TypeError, json.JSONDecodeError):
-            return
-        patched = build_credential_binding_patch(policy)
-        if patched is None:
-            return
-
-        path = ""
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as handle:
-                yaml.safe_dump(patched, handle, default_flow_style=False)
-                path = handle.name
-            subprocess.run(
-                [
-                    "openshell",
-                    "policy",
-                    "set",
-                    "--wait",
-                    "--policy",
-                    path,
-                    self.name,
-                ],
-                check=True,
-            )
-        finally:
-            if path:
-                os.unlink(path)
+        # The gateway composes credential bindings from the provider profile.
+        # OpenShell 0.1.2 rejects explicit bindings to that provider here.
 
     def delete(self) -> None:
         """Delete the sandbox if it exists. Never raises."""

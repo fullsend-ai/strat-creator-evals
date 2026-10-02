@@ -386,7 +386,10 @@ class TestAllowPythonNetwork:
     def test_endpoints_scope_the_binary_grant(self, monkeypatch):
         sb, calls = self._patch(monkeypatch)
         runner._allow_python_network(sb)
-        assert "aiplatform.googleapis.com:443:read-write" in calls[-1]
+        assert "aiplatform.googleapis.com:443:read-write:rest:enforce" in calls[-1]
+        assert "*-aiplatform.googleapis.com:443:read-write:rest:enforce" in calls[-1]
+        assert "aiplatform.googleapis.com:443:read-write" not in calls[-1]
+        assert not any(arg.startswith("oauth2.googleapis.com") for arg in calls[-1])
 
     def test_resolves_through_bash(self, monkeypatch):
         sb, calls = self._patch(monkeypatch)

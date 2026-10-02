@@ -153,7 +153,7 @@ strat-creator-eval:
   # variance nobody has measured yet. Raise this before lowering SHARDS, not
   # the other way round.
   timeout: 2h30m
-  # Pinned to the digest of release tag 0.3.46. Release tags are retained;
+  # Pinned to the digest of release tag 0.5.0 (OpenShell 0.1.2). Release tags are retained;
   # per-commit `ci-*` images are garbage-collected.
   # `:latest` on this repo is a per-commit CI build of openshell's main, not a
   # release channel, so it moves without warning. On 2026-08-11 21:37 UTC it
@@ -162,7 +162,7 @@ strat-creator-eval:
   # gcp_token_response(), and the sandbox's GCE metadata emulator started
   # answering 503 {"error":"token_unavailable"} mid-run — every judge lost its
   # Vertex token at once. Re-pin deliberately after checking that commit range.
-  image: quay.io/aipcc/agentic-ci/openshell@sha256:547ca127b48eae2e5b7c1b6a1a8edf7f22321e65454356c696a4c82c6da65be0
+  image: quay.io/aipcc/agentic-ci/openshell@sha256:6890b27e70e59dcd97bd825b59a42f4d13b6aeb38e9dcc44bffd45c7c2082e24
   rules:
     - if: $CI_PIPELINE_SOURCE == "trigger"
       when: always
@@ -180,7 +180,9 @@ strat-creator-eval:
     # install-from-git fallback: the only two ways in (the GitHub Actions
     # trigger and the "Run pipeline" form) both run inside this project, so a
     # pinned ref could only ever disagree with the pipeline it belongs to.
-    - uv pip install --system .
+    # Keep dependencies paired with OPENSHELL_IMAGE / the pinned image.
+    - uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/requirements.lock.txt
+    - uv pip install --system -c /tmp/requirements.lock.txt .
 
     # When triggered manually from the GitLab UI the user supplies only
     # GITHUB_PR_NUMBER. Fetch the head SHA and branch name from the GitHub API

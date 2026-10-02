@@ -346,7 +346,7 @@ Failing to format first will cause `ruff format --check` to fail in CI.
 - The runner is always installed from the checkout (`uv pip install --system .`),
   so a pipeline runs the code on the branch it was started from.
 - CI jobs run in `quay.io/aipcc/agentic-ci/openshell`, **pinned by digest**
-  (`sha256:e28b6bfe…`, supervisor `v0.0.112-rhaiv.0`). `:latest`
+  (`sha256:6890b27e…`, release `0.5.0`, runtime `v0.1.2-rhaiv.0`). `:latest`
   there is a per-commit build of openshell's `main`, not a release channel — see
   the comment on the `image:` key for what floating on it cost us on 2026-08-11.
   Bump the digest deliberately, and read the supervisor commit range first.
@@ -375,3 +375,13 @@ Failing to format first will cause `ruff format --check` to fail in CI.
   and the native `agent:` judge (PR #170). Both are on `main`. Pin the clone for a
   comparison series — harness changes move step semantics and judge behaviour
   independently of the model under test.
+
+## Runtime upgrades
+
+Keep the OpenShell image digest paired with agentic-ci in `uv.lock`; sandbox CI
+installs use frozen lock constraints. See README "Runtime pins". The custom
+`Sandbox.create` passes agentic-ci's `BASE_POLICY` explicitly and lets the gateway
+compose provider credential bindings. Do not restore the removed legacy binding
+patch: OpenShell 0.1.2 rejects it. Python judge endpoints come from the packaged
+Vertex profile with L7 metadata. The harness clone must be v1.53.3 or newer for
+placeholder-token authentication (including native agent judges).

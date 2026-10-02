@@ -6,7 +6,6 @@ its name is the exact failure that makes sharding silently address the wrong
 container.
 """
 
-import json
 import subprocess
 
 import pytest
@@ -67,6 +66,8 @@ class TestCreate:
             openshell.provider.PROVIDER_NAME,
             "--from",
             "quay.io/example/img:latest",
+            "--policy",
+            calls[0][calls[0].index("--policy") + 1],
             "--detach",
             "--",
             "sleep",
@@ -98,40 +99,33 @@ class TestCreate:
         Sandbox("ci").create()
         assert len(calls) == 1
 
-    def test_gcp_endpoints_are_bound_to_the_provider_per_sandbox(self, monkeypatch):
-        written = {}
-        policy = {
-            "policy": {
-                "network_policies": {"api": {"endpoints": [{"host": "aiplatform.googleapis.com"}]}}
-            }
-        }
-
-        def fake_run(args, **_kwargs):
-            if args[:4] == ["openshell", "policy", "get", "--base"]:
-                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(policy), stderr="")
-            if args[:3] == ["openshell", "policy", "set"]:
-                import yaml
-
-                written["name"] = args[-1]
-                written["policy"] = yaml.safe_load(open(args[args.index("--policy") + 1]))
-            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-        monkeypatch.setattr(openshell.subprocess, "run", fake_run)
-        seen = {}
-
-        def endpoints(_path, **kwargs):
-            seen.update(kwargs)
-            return ["aiplatform.googleapis.com:443:read-write"]
-
-        monkeypatch.setattr(openshell, "resolve_endpoints", endpoints)
-
+    def test_vertex_uses_provider_profile_without_legacy_bindings(self, calls):
         Sandbox("ci-3").create(auth_mode="vertex")
 
-        endpoint = written["policy"]["network_policies"]["api"]["endpoints"][0]
-        assert written["name"] == "ci-3"
-        assert endpoint["credential_binding"] == {"provider": openshell.provider.PROVIDER_NAME}
-        assert endpoint["allow_uninspected_credentials"] is True
-        assert seen["auth_mode"] == "vertex"
+        assert openshell.provider.PROVIDER_NAME in calls[0]
+        update = calls[1]
+        assert update[-1] == "ci-3"
+        assert not any("aiplatform.googleapis.com" in arg for arg in update)
+        assert len(calls) == 2  # No policy get/set for legacy credential bindings.
+
+    def test_create_supplies_upstream_base_policy_and_removes_temp_file(self, monkeypatch):
+        import pathlib
+
+        import yaml
+
+        seen = {}
+
+        def fake_run(args, **kwargs):
+            if args[:3] == ["openshell", "sandbox", "create"]:
+                path = pathlib.Path(args[args.index("--policy") + 1])
+                seen["path"] = path
+                seen["policy"] = yaml.safe_load(path.read_text())
+            return subprocess.CompletedProcess(args, 0)
+
+        monkeypatch.setattr(openshell.subprocess, "run", fake_run)
+        Sandbox("ci-2").create(auth_mode="vertex")
+        assert seen["policy"] == openshell.BASE_POLICY
+        assert not seen["path"].exists()
 
 
 class TestDelete:

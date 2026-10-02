@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "agentic-ci"
-version = "0.3.45"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-proto" },
@@ -16,9 +16,9 @@ dependencies = [
     { name = "requests" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/3e/742a3ee77dd384c1c40d3111fe4946fbb745703d9f7a33a809af7c7cb551/agentic_ci-0.3.45.tar.gz", hash = "sha256:eda19561260a9dca8717bfcfed6a3cd7ea062a45633419e8866bec44260f248f", size = 251398, upload-time = "2026-09-02T17:14:50.839Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/f6/8917f74027e0cd49c39024ae38179225f1989e8179e1790ff79546ed7cd2/agentic_ci-0.5.0.tar.gz", hash = "sha256:0731ac24379107b48cfd46698bd1cf1ee261bf8fc2d838229d76540097101343", size = 617079, upload-time = "2026-10-01T19:22:32.521Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/c7/a2d3ca08d759fb9d7dd5275440d52a497b3147bb3bcae415cecd7c3e6b76/agentic_ci-0.3.45-py3-none-any.whl", hash = "sha256:76e6d5555c90f1a7801467dce354352e126279a1073771347e86df8e13d1540a", size = 128863, upload-time = "2026-09-02T17:14:49.221Z" },
+    { url = "https://files.pythonhosted.org/packages/27/ce/8b034ac5cb4e03376f5efaf663e1a2b356d28d26a956941da6c149eb735e/agentic_ci-0.5.0-py3-none-any.whl", hash = "sha256:dcaed39fad32a01841c1fcc9925ccae3c6be8807a0156833e6ee4f509f82dc3c", size = 263247, upload-time = "2026-10-01T19:22:30.817Z" },
 ]
 
 [[package]]
@@ -909,7 +909,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agentic-ci", specifier = ">=0.3.45" },
+    { name = "agentic-ci", specifier = ">=0.5.0" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "requests", specifier = ">=2.28" },

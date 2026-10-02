@@ -132,3 +132,21 @@ make format # run ruff format (always run before committing)
 make test   # run pytest
 make lint   # run ruff linter + format check
 ```
+
+## Runtime pins
+
+The OpenShell image is pinned to the digest of release **0.5.0** (runtime
+**0.1.2**), paired with **agentic-ci 0.5.0** in `uv.lock`. Sandbox jobs export
+the frozen lock as install constraints so their dependencies match the tests.
+Update the dependency floor, lock and image digest together; an unconstrained
+install can select a backend that requires a newer OpenShell runtime. Use release
+image tags when resolving digests: per-commit images can be garbage-collected.
+
+The cloned `agent-eval-harness` must be **v1.53.3 or newer** (the default `main`
+includes the fix). Older refs drop the Vertex proxy auth switches and cannot
+authenticate Claude Code or the LLM judges with the new placeholder credentials.
+The Python policy grants read endpoints from agentic-ci's packaged Vertex profile
+to preserve its L7 metadata, and token rotation uses the provider's credential key.
+
+Before rolling out a runtime bump, run `make format`, `make lint`, `make test`,
+and a `QUICK_MODE=true` pipeline that exercises execution and scoring.

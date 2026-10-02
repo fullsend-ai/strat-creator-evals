@@ -14,6 +14,7 @@ single skill, so there is no ``skill`` field to name the run after — see
 from __future__ import annotations
 
 import concurrent.futures
+import importlib.resources
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import yaml
 from agentic_ci.backends.openshell import provider
 from agentic_ci.harness import create_harness
 
@@ -459,14 +461,41 @@ def _build_summary_prompt(
     )
 
 
-# These are already in the agentic-ci defaults, so they grant no new egress.
-# They are still required: --binary is scoped to the --add-endpoint rules named
-# in the same command, so these identify which rules python3 is added to.
-_VERTEX_AI_ENDPOINTS = [
-    "aiplatform.googleapis.com:443:read-write",
-    "*.aiplatform.googleapis.com:443:read-write",
-    "oauth2.googleapis.com:443:read-write",
-]
+# The Vertex hosts agentic-ci's provider profile declares, in the form
+# `openshell policy update --add-endpoint` takes and with the profile's own
+# metadata (L7 `rest`, `enforce`, `read-write`). They grant no new egress: the
+# rule already exists, composed from the profile; --binary is scoped to the
+# --add-endpoint rules named in the same command, so these identify which rules
+# python3 is added to. OpenShell >= 0.1.2 refuses a sandbox endpoint for a
+# credentialed host whose metadata conflicts with the provider's rule ("uses
+# L4-only; configure L7 inspection"), which is why the entries are read from
+# the packaged profile instead of being written here: they cannot drift from
+# the rule they must match. The token exchange host (oauth2.googleapis.com) is
+# not needed: the gateway mints the token and the proxy swaps the placeholder.
+_VERTEX_PROFILE_RESOURCE = ("agentic_ci.backends.openshell", "profiles")
+
+
+def _vertex_profile_endpoints() -> list[str]:
+    """Return the profile's Vertex endpoints in ``--add-endpoint`` form."""
+    package, directory = _VERTEX_PROFILE_RESOURCE
+    resource = (
+        importlib.resources.files(package)
+        .joinpath(directory)
+        .joinpath(f"{provider.VERTEX_PROFILE_ID}.yaml")
+    )
+    data = yaml.safe_load(resource.read_text(encoding="utf-8"))
+    endpoints = []
+    for endpoint in data.get("endpoints", []):
+        endpoints.append(
+            f"{endpoint['host']}:{endpoint.get('port', 443)}:{endpoint.get('access', 'read-write')}"
+            f":{endpoint.get('protocol', '')}:{endpoint.get('enforcement', '')}"
+        )
+    if not endpoints:
+        raise RuntimeError(f"agentic-ci profile {provider.VERTEX_PROFILE_ID} declares no endpoints")
+    return endpoints
+
+
+_VERTEX_AI_ENDPOINTS = _vertex_profile_endpoints()
 
 # Package installation is performed by uv, not Python. Restricting these
 # existing default endpoints to uv avoids granting evaluated code new egress.
@@ -1070,7 +1099,7 @@ def run_eval(
                 "refresh",
                 "rotate",
                 "--credential-key",
-                "GCP_SA_ACCESS_TOKEN",
+                provider.VERTEX_SA_TOKEN_KEY,
                 provider.PROVIDER_NAME,
             ],
             check=False,
