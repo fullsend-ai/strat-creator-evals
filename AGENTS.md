@@ -3,7 +3,7 @@
 ## Project Overview
 
 `strat-creator-eval` is a GitLab CI project that evaluates pull requests of
-`opendatahub-io/strat-creator` (GitHub) using `agent-eval-harness` inside OpenShell.
+`fullsend-ai/strat-creator` (GitHub) using `agent-eval-harness` inside OpenShell.
 
 It is the sibling of `rfe-creator-eval` and deliberately mirrors it. **All of the
 logic lives here.** `strat-creator` carries exactly one file for this integration —
@@ -78,7 +78,7 @@ These are the places where copying rfe-creator-eval verbatim would be wrong:
 
 ## Confidentiality
 
-`opendatahub-io/strat-creator` is a **public** repository. The eval dataset is real
+`fullsend-ai/strat-creator` is a **public** repository. The eval dataset is real
 internal RFE and strategy content. Therefore:
 
 - `runner._build_summary_prompt` restricts the PR comment to numeric scores, judge

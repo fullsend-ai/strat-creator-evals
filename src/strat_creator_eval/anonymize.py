@@ -1,6 +1,6 @@
 """Replace internal case identifiers with pseudonyms before publishing.
 
-``opendatahub-io/strat-creator`` is public; the eval cases are real internal
+``fullsend-ai/strat-creator`` is public; the eval cases are real internal
 RFEs. A case identifier is not just a ticket key — ``build_dataset.py`` builds
 it as ``f"{rfe_key}-{slugify(title)}"``, so publishing one leaks the RFE title
 along with the key, and the set of them leaks the composition of the dataset.

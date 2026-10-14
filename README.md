@@ -1,12 +1,12 @@
 # strat-creator-eval
 
-GitLab CI project that evaluates [opendatahub-io/strat-creator](https://github.com/opendatahub-io/strat-creator) GitHub pull requests by running [agent-eval-harness](https://github.com/opendatahub-io/agent-eval-harness) inside OpenShell, then posting results back to the GitHub PR.
+GitLab CI project that evaluates [fullsend-ai/strat-creator](https://github.com/fullsend-ai/strat-creator) GitHub pull requests by running [agent-eval-harness](https://github.com/fullsend-ai/agent-eval-harness) inside OpenShell, then posting results back to the GitHub PR.
 
 Same shape as [rfe-creator-eval](https://gitlab.com/redhat/rhel-ai/agentic-ci/rfe-creator-eval), for the strategy pipeline instead of the RFE pipeline. All of the logic lives here; strat-creator itself carries nothing but the trigger workflow.
 
 ## How it works
 
-1. A trigger in `opendatahub-io/strat-creator` (`.github/workflows/strat-creator-eval.yml`) fires this GitLab pipeline, passing the PR number and commit SHA
+1. A trigger in `fullsend-ai/strat-creator` (`.github/workflows/strat-creator-eval.yml`) fires this GitLab pipeline, passing the PR number and commit SHA
 1. The pipeline clones the PR branch, **builds the eval dataset** from the internal `strat-pipeline-data` repo, stages the read-only assets, runs the eval harness inside an OpenShell sandbox, and writes results to `workspace/eval-results/summary.md`
 1. The outer CI job posts the results as a GitHub PR comment using GitHub App auth — credentials never enter the sandbox
 
@@ -30,7 +30,7 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 
 ## Confidentiality
 
-`opendatahub-io/strat-creator` is **public** and the eval cases are **internal**. The PR comment carries numeric scores, judge verdicts and run metrics — no strategy prose, RFE text, judge rationale, or names.
+`fullsend-ai/strat-creator` is **public** and the eval cases are **internal**. The PR comment carries numeric scores, judge verdicts and run metrics — no strategy prose, RFE text, judge rationale, or names.
 
 **Cases are pseudonymized.** A case identifier is not just a ticket key: `build_dataset.py` forms it as `rfe_key` + a slug of the RFE title, so publishing one leaks the title, and the set of them leaks the composition of the dataset. Two layers handle this:
 
