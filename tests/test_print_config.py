@@ -38,7 +38,7 @@ class TestRenderConfig:
         judge code unless HARNESS_REF pinned it."""
         out = render_config({"HARNESS_REF": "judge-score-range"})
         assert "judge-score-range" in out
-        assert "opendatahub-io/agent-eval-harness" in out
+        assert "fullsend-ai/agent-eval-harness" in out
 
     def test_redacts_a_token_pasted_into_the_repo_url(self):
         """GitLab cannot mask a value containing "/", so a URL with embedded

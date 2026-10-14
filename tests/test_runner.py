@@ -158,7 +158,7 @@ class TestBuildSummaryPrompt:
         assert "eval-results/summary.md" in prompt
 
     def test_forbids_reproducing_case_content(self):
-        """opendatahub-io/strat-creator is public and every case is a real
+        """fullsend-ai/strat-creator is public and every case is a real
         internal RFE with a real strategy written against it."""
         prompt = _build_summary_prompt("strat-creator-eval", "test-run")
         assert "public GitHub repository" in prompt
@@ -260,10 +260,10 @@ class TestCollectExtraEnv:
         monkeypatch.setenv("CI_JOB_NAME", "strat-creator-eval")
         monkeypatch.setenv("CI_JOB_URL", "https://gitlab.com/job/123")
         monkeypatch.setenv("GITHUB_PR_NUMBER", "42")
-        monkeypatch.setenv("GITHUB_REPO", "opendatahub-io/strat-creator")
+        monkeypatch.setenv("GITHUB_REPO", "fullsend-ai/strat-creator")
         env = _collect_extra_env(verbose=False)
         assert env["CI_JOB_NAME"] == "strat-creator-eval"
-        assert env["GITHUB_REPO"] == "opendatahub-io/strat-creator"
+        assert env["GITHUB_REPO"] == "fullsend-ai/strat-creator"
         assert env["VERBOSE"] == "false"
 
     def test_withholds_the_data_repo_credential(self, monkeypatch):

@@ -50,7 +50,7 @@ _FIELDS: tuple[tuple[str, str, str], ...] = (
     # Which harness a run used is otherwise unrecoverable from the log: main
     # moves, so two runs of the same pipeline can score on different judge
     # code. These two say whether the run was pinned and to what.
-    ("HARNESS_REPO", "HARNESS_REPO", "opendatahub-io/agent-eval-harness"),
+    ("HARNESS_REPO", "HARNESS_REPO", "fullsend-ai/agent-eval-harness"),
     ("HARNESS_REF", "HARNESS_REF", "<default branch>"),
     ("QUICK_MODE", "QUICK_MODE", "false"),
     # The runner is installed from the checkout, so these say which runner code

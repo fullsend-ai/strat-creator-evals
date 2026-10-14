@@ -27,12 +27,12 @@ variables:
       strat-refine.yaml's pins.
   GITHUB_PR_NUMBER:
     value: ""
-    description: "PR number from opendatahub-io/strat-creator to evaluate (required)"
+    description: "PR number from fullsend-ai/strat-creator to evaluate (required)"
   GITHUB_REPO:
-    value: "opendatahub-io/strat-creator"
+    value: "fullsend-ai/strat-creator"
     description: >-
       GitHub repository to evaluate, owner/name. Default:
-      opendatahub-io/strat-creator
+      fullsend-ai/strat-creator
   GITHUB_HEAD_REF:
     value: ""
     description: "PR branch name. Default: auto-fetched from the PR number"
@@ -57,7 +57,7 @@ variables:
     value: ""
     description: >-
       agent-eval-harness clone URL override. Default:
-      https://github.com/opendatahub-io/agent-eval-harness.git
+      https://github.com/fullsend-ai/agent-eval-harness.git
   HARNESS_REF:
     value: ""
     description: >-
@@ -111,7 +111,7 @@ python-tests:
 
 # Evaluates a strat-creator GitHub PR using agent-eval-harness inside OpenShell.
 #
-# Triggered by GitHub Actions in opendatahub-io/strat-creator via pipeline trigger API.
+# Triggered by GitHub Actions in fullsend-ai/strat-creator via pipeline trigger API.
 # After the eval pipeline, claude --print generates workspace/eval-results/summary.md
 # inside OpenShell, then post-github-results posts it to the GitHub PR.
 #
@@ -296,7 +296,7 @@ strat-creator-eval:
     # can move step semantics and judge behaviour independently of the model
     # under test.
     - |
-      HARNESS_URL="${HARNESS_REPO:-https://github.com/opendatahub-io/agent-eval-harness.git}"
+      HARNESS_URL="${HARNESS_REPO:-https://github.com/fullsend-ai/agent-eval-harness.git}"
       echo "Cloning ${HARNESS_URL} @ ${HARNESS_REF:-default branch}..."
       git clone --depth 1 "${HARNESS_URL}" workspace/.eval-harness
       if [ -n "${HARNESS_REF}" ]; then
