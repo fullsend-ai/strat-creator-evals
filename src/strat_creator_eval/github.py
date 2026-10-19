@@ -339,19 +339,25 @@ def preflight() -> int:
 
     revoke_installation_token(token)
 
-    # Posting a PR comment goes through the issues API, so that is the grant
-    # that matters; pull_requests alone is not enough to delete and re-post.
-    if perms.get("issues") != "write":
+    # Comments are posted through the issues-comments endpoint, but the grant
+    # GitHub checks is the one matching the *target*: for a pull request that is
+    # pull_requests, not issues. Requiring issues:write would reject a correctly
+    # scoped App and push operators into widening its permissions past anything
+    # this code uses — the predecessor App posted for months on exactly
+    # {metadata: read, pull_requests: write}. Either grant is accepted because
+    # either one is sufficient at the endpoint.
+    if "write" not in (perms.get("pull_requests"), perms.get("issues")):
         print(
             f"ERROR: preflight failed: the App is installed on {repo} but its "
-            f"installation does not grant issues:write (granted: {perms or '{}'}). "
-            "Add the Issues: Read and write permission to the App and accept the "
-            "updated permissions on the installation.",
+            f"installation grants neither pull_requests:write nor issues:write "
+            f"(granted: {perms or '{}'}). Add Pull requests: Read and write to the "
+            "App, and accept the updated permissions on the installation — a "
+            "permission added after installation stays pending until accepted.",
             file=sys.stderr,
         )
         return 1
 
-    print(f"Preflight OK: the App is installed on {repo} with issues:write, and the key signs.")
+    print(f"Preflight OK: the App is installed on {repo} with comment-write, and the key signs.")
     return 0
 
 

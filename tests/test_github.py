@@ -530,7 +530,7 @@ class TestPreflight:
 
     @patch("strat_creator_eval.github.revoke_installation_token")
     @patch("strat_creator_eval.github.create_jwt", return_value="fake-jwt")
-    def test_fails_when_installation_lacks_issues_write(
+    def test_fails_when_installation_grants_no_comment_write(
         self, mock_jwt, mock_revoke, tmp_path, monkeypatch, capsys
     ):
         """Installed is not the same as permitted.
@@ -553,8 +553,35 @@ class TestPreflight:
             return_value=("inst-token", {"metadata": "read"}),
         ):
             assert main(["--check"]) == 1
-        assert "issues:write" in capsys.readouterr().err
+        assert "pull_requests:write" in capsys.readouterr().err
         # Still revoked: the token was minted before the permission was judged.
+        mock_revoke.assert_called_once_with("inst-token")
+
+    @patch("strat_creator_eval.github.revoke_installation_token")
+    @patch("strat_creator_eval.github.create_jwt", return_value="fake-jwt")
+    def test_accepts_pull_requests_write_without_an_issues_grant(
+        self, mock_jwt, mock_revoke, tmp_path, monkeypatch
+    ):
+        """The shipped configuration, and the one the predecessor App ran on.
+
+        PR comments go through the issues-comments endpoint, but GitHub checks
+        the grant matching the target, so pull_requests:write alone is enough
+        for a pull request. Demanding issues:write here would fail a correct
+        App and invite widening its permissions for no reason.
+        """
+        pem_dir = tmp_path / ".secure_files"
+        pem_dir.mkdir()
+        (pem_dir / PEM_FILENAME).write_text("fake-pem")
+        monkeypatch.setenv("GITHUB_PR_NUMBER", "42")
+        monkeypatch.setenv("GITHUB_REPO", "owner/repo")
+        monkeypatch.setenv("GITHUB_APP_ID", "12345")
+        monkeypatch.setenv("CI_PROJECT_DIR", str(tmp_path))
+
+        with patch(
+            "strat_creator_eval.github.request_installation_token",
+            return_value=("inst-token", {"metadata": "read", "pull_requests": "write"}),
+        ):
+            assert main(["--check"]) == 0
         mock_revoke.assert_called_once_with("inst-token")
 
     @patch("strat_creator_eval.github.create_jwt", return_value="fake-jwt")
