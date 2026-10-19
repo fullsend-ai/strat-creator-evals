@@ -89,8 +89,8 @@ Set these in GitLab (Settings → CI/CD → Variables):
 |---|---|---|
 | `AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY` | File | GCP service account key for Vertex AI |
 | `AIPCC_CICD_GCP_PROJECT_ID` | Variable | GCP project ID |
-| `GITHUB_APP_ID` | Variable (masked) | GitHub App ID for posting PR comments |
-| `red-hat-ai-first.private-key.pem` | Secure File | GitHub App PEM key (Settings → CI/CD → Secure Files) |
+| `GITHUB_APP_ID` | Variable (protected, **not** masked) | GitHub App ID for posting PR comments. A 7-digit value is under GitLab's 8-character masking minimum, so it cannot be masked; protected keeps it off unprotected refs. |
+| `eval-pr-importer.private-key.pem` | Secure File | GitHub App PEM key (Settings → CI/CD → Secure Files) |
 
 Optional:
 

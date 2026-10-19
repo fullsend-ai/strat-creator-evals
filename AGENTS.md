@@ -112,7 +112,7 @@ internal RFE and strategy content. Therefore:
 | `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE` | `runner.env` | TLS for sandbox proxy's custom CA |
 | `GIT_SSL_CAINFO` | `runner.env` | Git TLS inside the sandbox |
 | `GITHUB_APP_ID` | **NEVER** | GitHub App auth from outer CI only |
-| `red-hat-ai-first.private-key.pem` | **NEVER** | GitHub App PEM (Secure File), outer CI only |
+| `eval-pr-importer.private-key.pem` | **NEVER** | GitHub App PEM (Secure File), outer CI only |
 | `CI_JOB_TOKEN` | **NEVER** | Clones the data repo host-side in `before_script` |
 | `STRAT_DATA_TOKEN` | **NEVER** | Fallback for the above; read only host-side |
 
@@ -171,8 +171,8 @@ Set these in GitLab (Settings → CI/CD → Variables):
 
 - `AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY` — GCP service account key JSON (File variable)
 - `AIPCC_CICD_GCP_PROJECT_ID` — GCP project ID for Vertex AI
-- `GITHUB_APP_ID` — GitHub App ID (masked CI/CD variable)
-- `red-hat-ai-first.private-key.pem` — GitHub App PEM key (Secure File)
+- `GITHUB_APP_ID` — GitHub App ID (protected CI/CD variable, not masked: a 7-digit value is under GitLab's 8-character masking minimum)
+- `eval-pr-importer.private-key.pem` — GitHub App PEM key (Secure File)
 
 Optional:
 
