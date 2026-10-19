@@ -78,8 +78,8 @@ def plan_shards(cases: Sequence[str] | None, shards: int) -> list[list[str] | No
     return list(split_cases(cases, shards))
 
 
-def reject_symlinks(case_dir: Path) -> None:
-    """Refuse a downloaded case directory containing a symlink.
+def reject_symlinks(root: Path) -> None:
+    """Refuse a downloaded tree that contains a symlink, including at its root.
 
     This runs on the HOST, over a tree the in-sandbox agent wrote. The agent is
     executing PR-controlled skills and is in scope as an adversary — agentic-ci
@@ -96,18 +96,38 @@ def reject_symlinks(case_dir: Path) -> None:
     ``/proc/self/environ`` would lift the whole job environment, CI_JOB_TOKEN
     included.
 
+    The root check is not redundant with the walk, and the distinction is the
+    whole reason this takes a tree rather than a case directory. ``Path.is_dir``
+    follows links, so a symlinked ``cases/<id>`` passes a directory filter;
+    ``rglob`` never yields the root it was called on, so a walk starting there
+    sees only the target's own (regular) contents and finds nothing to reject;
+    and ``copytree`` resolves its *source* root unconditionally — ``symlinks=True``
+    governs only links met during the walk. All three follow the link, so
+    ``cases/exfil -> /tmp/secure_files`` lands the key in the merged run with
+    every individual guard behaving as documented.
+
+    ``os.walk`` defaults to ``followlinks=False``, so a symlinked directory is
+    reported and not descended into.
+
     Rejecting rather than skipping, because a symlink here is not something a
     well-behaved eval produces, and a silent drop is how the matching hole in
     this pipeline stayed open: see the ``|| echo`` guards removed in the same
     change.
     """
-    for entry in case_dir.rglob("*"):
-        if entry.is_symlink():
-            raise ValueError(
-                f"{entry.relative_to(case_dir)} in case {case_dir.name!r} is a symlink "
-                f"(-> {os.readlink(entry)}); refusing to merge agent-written output "
-                "that could be dereferenced into the artifact"
-            )
+    if root.is_symlink():
+        raise ValueError(
+            f"{root.name!r} is itself a symlink (-> {os.readlink(root)}); refusing to "
+            "read agent-written output whose root would be dereferenced"
+        )
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in sorted(dirnames) + sorted(filenames):
+            entry = os.path.join(dirpath, name)
+            if os.path.islink(entry):
+                raise ValueError(
+                    f"{os.path.relpath(entry, root)} under {root.name!r} is a symlink "
+                    f"(-> {os.readlink(entry)}); refusing to merge agent-written output "
+                    "that could be dereferenced into the artifact"
+                )
 
 
 def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
@@ -127,6 +147,12 @@ def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
     merged: list[str] = []
     for shard_run in shard_runs:
         shard_cases = shard_run / "cases"
+        # is_dir() follows links, so check before trusting it.
+        if shard_cases.is_symlink():
+            raise ValueError(
+                f"{shard_run.name!r} has a symlinked cases/ directory "
+                f"(-> {os.readlink(shard_cases)}); refusing to merge it"
+            )
         if not shard_cases.is_dir():
             continue
         for case_dir in sorted(d for d in shard_cases.iterdir() if d.is_dir()):
