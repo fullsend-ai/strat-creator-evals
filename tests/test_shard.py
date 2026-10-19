@@ -9,6 +9,7 @@ from strat_creator_eval.shard import (
     merge_case_dirs,
     merge_run_results,
     plan_shards,
+    reject_symlinks,
     split_cases,
 )
 
@@ -260,3 +261,76 @@ class TestPlanShards:
     def test_rejects_zero_shards(self):
         with pytest.raises(ValueError, match="shards must be"):
             plan_shards(["a"], 0)
+
+
+class TestMergeRefusesAgentPlantedLinks:
+    """The merge runs host-side over a tree the in-sandbox agent controls.
+
+    shutil.copytree's default symlinks=False resolves a link against the HOST
+    filesystem, and the merged tree is then published as a job artifact and
+    uploaded back into a sandbox that has network egress. An absolute link is
+    enough, so moving a secret elsewhere on the host is not a mitigation — the
+    dereference itself has to go.
+    """
+
+    def _shard_with(self, tmp_path, link_name, target):
+        shard = tmp_path / "shard-0"
+        case = shard / "cases" / "case-1"
+        case.mkdir(parents=True)
+        (case / "result.json").write_text("{}")
+        (case / link_name).symlink_to(target)
+        return shard
+
+    def test_absolute_link_to_a_secret_is_refused_not_followed(self, tmp_path):
+        secret = tmp_path / "elsewhere" / "private-key.pem"
+        secret.parent.mkdir()
+        secret.write_text("SIGNING KEY")
+
+        shard = self._shard_with(tmp_path, "notes.md", secret)
+        out = tmp_path / "out"
+
+        with pytest.raises(ValueError, match="symlink"):
+            merge_case_dirs([shard], out)
+
+        # The decisive assertion: the bytes never reached the merged tree.
+        assert not (out / "cases" / "case-1" / "notes.md").exists()
+        assert "SIGNING KEY" not in "".join(f.read_text() for f in out.rglob("*") if f.is_file())
+
+    def test_nested_link_is_caught_too(self, tmp_path):
+        secret = tmp_path / "secret.txt"
+        secret.write_text("SIGNING KEY")
+        shard = tmp_path / "shard-0"
+        nested = shard / "cases" / "case-1" / "artifacts" / "deep"
+        nested.mkdir(parents=True)
+        (nested / "leak").symlink_to(secret)
+
+        with pytest.raises(ValueError, match="symlink"):
+            merge_case_dirs([shard], tmp_path / "out")
+
+    def test_dangling_link_is_refused_rather_than_crashing_obscurely(self, tmp_path):
+        """Pre-hardening this raised shutil.Error from deep inside copytree.
+
+        Same refusal either way, but the message now names the case and the
+        link instead of surfacing a FileNotFoundError nobody can act on.
+        """
+        shard = self._shard_with(tmp_path, "notes.md", tmp_path / "does-not-exist")
+        with pytest.raises(ValueError, match="symlink"):
+            merge_case_dirs([shard], tmp_path / "out")
+
+    def test_ordinary_output_still_merges(self, tmp_path):
+        shard = tmp_path / "shard-0"
+        case = shard / "cases" / "case-1"
+        (case / "artifacts").mkdir(parents=True)
+        (case / "result.json").write_text("{}")
+        (case / "artifacts" / "out.md").write_text("fine")
+
+        assert merge_case_dirs([shard], tmp_path / "out") == ["case-1"]
+        assert (
+            tmp_path / "out" / "cases" / "case-1" / "artifacts" / "out.md"
+        ).read_text() == "fine"
+
+    def test_reject_symlinks_passes_a_clean_tree(self, tmp_path):
+        case = tmp_path / "case-1"
+        (case / "sub").mkdir(parents=True)
+        (case / "sub" / "a.txt").write_text("x")
+        reject_symlinks(case)  # must not raise

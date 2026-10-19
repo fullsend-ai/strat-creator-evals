@@ -19,6 +19,7 @@ subprocess orchestration is the part that can only be tested by running it.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from typing import TYPE_CHECKING, Any
 
@@ -77,12 +78,48 @@ def plan_shards(cases: Sequence[str] | None, shards: int) -> list[list[str] | No
     return list(split_cases(cases, shards))
 
 
+def reject_symlinks(case_dir: Path) -> None:
+    """Refuse a downloaded case directory containing a symlink.
+
+    This runs on the HOST, over a tree the in-sandbox agent wrote. The agent is
+    executing PR-controlled skills and is in scope as an adversary — agentic-ci
+    makes the same assumption when it rebuilds a downloaded run directory
+    (``backends/openshell/__init__.py`` ``_reclaim_run_dir``).
+
+    Without this, ``shutil.copytree``'s default ``symlinks=False`` *follows* a
+    link and copies the bytes at its target, with the host's privileges and the
+    host's filesystem. The merged tree then goes to two places that make that
+    fatal: ``workspace/eval-results/``, published as a job artifact, and back
+    into the primary sandbox, where judges and the summary step run with network
+    egress. An absolute link is enough — the target needs no relationship to the
+    project directory, so relocating a secret does not help; a link to
+    ``/proc/self/environ`` would lift the whole job environment, CI_JOB_TOKEN
+    included.
+
+    Rejecting rather than skipping, because a symlink here is not something a
+    well-behaved eval produces, and a silent drop is how the matching hole in
+    this pipeline stayed open: see the ``|| echo`` guards removed in the same
+    change.
+    """
+    for entry in case_dir.rglob("*"):
+        if entry.is_symlink():
+            raise ValueError(
+                f"{entry.relative_to(case_dir)} in case {case_dir.name!r} is a symlink "
+                f"(-> {os.readlink(entry)}); refusing to merge agent-written output "
+                "that could be dereferenced into the artifact"
+            )
+
+
 def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
     """Copy every shard's ``cases/<case_id>`` into one run directory.
 
     Returns the case IDs merged, in sorted order. A case present in more than
     one shard is a bug in the split rather than something to resolve here, so
     it raises instead of silently letting one shard win.
+
+    ``symlinks=True`` belt-and-braces the reject_symlinks() check above: the
+    check is what fails the run, but should a future path reach copytree without
+    it, links are copied as links rather than resolved.
     """
     cases_dest = destination / "cases"
     cases_dest.mkdir(parents=True, exist_ok=True)
@@ -96,7 +133,8 @@ def merge_case_dirs(shard_runs: Sequence[Path], destination: Path) -> list[str]:
             target = cases_dest / case_dir.name
             if target.exists():
                 raise ValueError(f"case {case_dir.name!r} was produced by more than one shard")
-            shutil.copytree(case_dir, target)
+            reject_symlinks(case_dir)
+            shutil.copytree(case_dir, target, symlinks=True)
             merged.append(case_dir.name)
     return sorted(merged)
 

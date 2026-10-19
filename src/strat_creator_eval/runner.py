@@ -872,11 +872,14 @@ def _gather_shards(
         host_copy = Path(workdir) / "eval-results" / "merged-run"
         shutil.rmtree(host_copy, ignore_errors=True)
         host_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(combined, host_copy)
+        # symlinks=True throughout: merge_case_dirs already rejects links in
+        # agent-written output, and nothing downstream should be the first
+        # place a link gets resolved against the host filesystem.
+        shutil.copytree(combined, host_copy, symlinks=True)
 
         upload_dir = staging / run_basename
         shutil.rmtree(upload_dir, ignore_errors=True)
-        shutil.copytree(combined, upload_dir)
+        shutil.copytree(combined, upload_dir, symlinks=True)
         primary.upload(str(upload_dir))
         # upload lands at /sandbox/<basename>; move its contents into the run
         # directory the harness scripts will look in.

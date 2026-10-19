@@ -194,7 +194,9 @@ strat-creator-eval:
 
     # Fail now, not at the end of a paid eval. Everything the posting step needs
     # — GITHUB_APP_ID, the PEM, an App installation covering GITHUB_REPO, and the
-    # issues:write that installation must grant — is knowable before the eval
+    # comment-write grant that installation must carry (pull_requests:write,
+    # which is what authorises a comment on a pull request; issues:write is
+    # accepted too) — is knowable before the eval
     # starts. Until this existed, a credential fault surfaced from
     # `post-github-results` at the very end of script:, after the spend.
     #
