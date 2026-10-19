@@ -123,8 +123,13 @@ python-tests:
 # Required CI/CD Variables (Settings -> CI/CD -> Variables):
 #   AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY — GCP service account key (File variable)
 #   AIPCC_CICD_GCP_PROJECT_ID          — GCP project ID for Vertex AI
-#   GITHUB_APP_ID                      — GitHub App ID (CI/CD variable, masked)
-#   red-hat-ai-first.private-key.pem   — GitHub App PEM (Secure File)
+#   GITHUB_APP_ID                      — GitHub App ID. PROTECTED, not masked:
+#                                        an App ID is 7 digits and GitLab refuses
+#                                        to mask a value under 8 characters. Being
+#                                        protected, it is absent on any ref other
+#                                        than main, so a "Run pipeline" form run on
+#                                        a branch cannot post (preflight says so).
+#   eval-pr-importer.private-key.pem   — GitHub App PEM (Secure File)
 #
 # Optional:
 #   STRAT_DATA_REPO                    — override the data repo (defaults to prod)
@@ -168,6 +173,9 @@ strat-creator-eval:
       when: always
     - if: $CI_PIPELINE_SOURCE == "web"
       when: always
+  variables:
+    # Outside $CI_PROJECT_DIR on purpose — see the preflight block below.
+    SECURE_FILES_DOWNLOAD_PATH: "/tmp/secure_files"
   before_script:
     # Docker executor lacks user-namespace privileges for rootless podman.
     - |
@@ -183,6 +191,35 @@ strat-creator-eval:
     # Keep dependencies paired with OPENSHELL_IMAGE / the pinned image.
     - uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/requirements.lock.txt
     - uv pip install --system -c /tmp/requirements.lock.txt .
+
+    # Fail now, not at the end of a paid eval. Everything the posting step needs
+    # — GITHUB_APP_ID, the PEM, an App installation covering GITHUB_REPO, and the
+    # comment-write grant that installation must carry (pull_requests:write,
+    # which is what authorises a comment on a pull request; issues:write is
+    # accepted too) — is knowable before the eval
+    # starts. Until this existed, a credential fault surfaced from
+    # `post-github-results` at the very end of script:, after the spend.
+    #
+    # Not hypothetical: moving the target repos to the fullsend-ai org left the
+    # old App's installation behind in opendatahub-io, so every dispatch would
+    # have burned a full eval and then died on "App is not installed".
+    #
+    # SECURE_FILES_DOWNLOAD_PATH deliberately points OUTSIDE $CI_PROJECT_DIR.
+    # Host-side merging of sandbox output uses shutil.copytree, which by default
+    # dereferences symlinks rather than copying them, so a link planted by the
+    # in-sandbox agent and aimed at a key under the project directory would be
+    # materialised into the merged run — and from there into a 30-day job
+    # artifact and back into a sandbox. Keeping the key off that subtree removes
+    # the class outright. 0700 so other users on the runner cannot read it.
+    #
+    # --check skips cleanly on runs that were never going to post, and on
+    # unprotected refs where GITHUB_APP_ID cannot exist, so it can never fail a
+    # job the posting step would have let through.
+    - |
+      mkdir -p "${SECURE_FILES_DOWNLOAD_PATH}"
+      chmod 700 "${SECURE_FILES_DOWNLOAD_PATH}"
+    - curl --fail --silent --show-error --location "https://gitlab.com/gitlab-org/incubation-engineering/mobile-devops/download-secure-files/-/raw/main/installer" | bash
+    - post-github-results --check
 
     # When triggered manually from the GitLab UI the user supplies only
     # GITHUB_PR_NUMBER. Fetch the head SHA and branch name from the GitHub API
@@ -390,6 +427,7 @@ strat-creator-eval:
     # Create the output directory for results.
     - mkdir -p workspace/eval-results
 
+
   script:
     - |
       STRAT_EVAL_ARGS=(
@@ -426,10 +464,11 @@ strat-creator-eval:
       fi
 
     # Post eval results to the GitHub PR from outside OpenShell (GitHub App auth).
-    # The PEM is stored as a GitLab Secure File (Settings → CI/CD → Secure Files).
+    # The PEM is stored as a GitLab Secure File (Settings → CI/CD → Secure Files)
+    # and was already materialised by download-secure-files in before_script, as
+    # part of the preflight — it is not fetched again here.
     # Runs whether or not the eval succeeded — a failed run still reports back,
     # using the fallback comment when no summary was produced.
-    - curl --silent "https://gitlab.com/gitlab-org/incubation-engineering/mobile-devops/download-secure-files/-/raw/main/installer" | bash
     - EVAL_EXIT_CODE="$(cat .eval-exit-code)" post-github-results
 
     # run_eval keeps threshold FAIL separate from process failure: a completed

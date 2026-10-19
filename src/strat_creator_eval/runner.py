@@ -846,7 +846,15 @@ def _gather_shards(
                 continue
             # download lands the remote directory under its own basename.
             landed = dest / run_basename
-            downloaded.append(landed if landed.is_dir() else dest)
+            root = landed if landed.is_dir() else dest
+            # Gate the whole tree once, here, before merge_case_dirs reads the
+            # case dirs or load_run_result reads run_result.json. Checking per
+            # case would leave the roots open — a symlinked cases/ or
+            # cases/<id> is followed by is_dir(), by rglob and by copytree
+            # alike — and load_run_result would still read a symlinked
+            # run_result.json, republishing any host file that parses as JSON.
+            shard_mod.reject_symlinks(root)
+            downloaded.append(root)
 
         if not downloaded:
             print("ERROR: no shard produced a run directory — nothing to score", flush=True)
@@ -872,11 +880,14 @@ def _gather_shards(
         host_copy = Path(workdir) / "eval-results" / "merged-run"
         shutil.rmtree(host_copy, ignore_errors=True)
         host_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(combined, host_copy)
+        # symlinks=True throughout: merge_case_dirs already rejects links in
+        # agent-written output, and nothing downstream should be the first
+        # place a link gets resolved against the host filesystem.
+        shutil.copytree(combined, host_copy, symlinks=True)
 
         upload_dir = staging / run_basename
         shutil.rmtree(upload_dir, ignore_errors=True)
-        shutil.copytree(combined, upload_dir)
+        shutil.copytree(combined, upload_dir, symlinks=True)
         primary.upload(str(upload_dir))
         # upload lands at /sandbox/<basename>; move its contents into the run
         # directory the harness scripts will look in.
