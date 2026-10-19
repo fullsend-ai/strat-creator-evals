@@ -440,6 +440,19 @@ class TestPreflight:
     discovery back where it was.
     """
 
+    @pytest.fixture(autouse=True)
+    def _neutral_ref_protection(self, monkeypatch):
+        """Clear CI_COMMIT_REF_PROTECTED for every test in this class.
+
+        GitLab sets it on every job, so an MR pipeline (unprotected ref) leaves
+        "false" in the ambient environment. The preflight's unprotected-ref
+        branch then swallows exactly the failures these tests assert on — and
+        because the variable is absent on a developer machine, the suite passes
+        locally and fails only in CI. Tests that care about the branch set the
+        variable themselves.
+        """
+        monkeypatch.delenv("CI_COMMIT_REF_PROTECTED", raising=False)
+
     @patch("strat_creator_eval.github.create_jwt")
     def test_skips_when_not_a_pr_run(self, mock_jwt, monkeypatch):
         monkeypatch.delenv("GITHUB_PR_NUMBER", raising=False)
