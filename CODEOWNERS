@@ -10,7 +10,7 @@
 # To update: edit this file in an MR and get approval from a current code owner.
 
 # Code owners; source: https://rover.redhat.com/groups/group/gitlab-rhelai-agentic-ci-maintainers
-* @dhellmann @n1hility @kdreyer @emacchi @dchouras @gtrotman @danmcp @mprpic2 @eignatow
+  * @dhellmann @n1hility @kdreyer @emacchi @dchouras @gtrotman @danmcp @mprpic2 @eignatow @jtanner1 @fmosca @astefanu @myochpaz
 
 # Only these owners can approve changes to CODEOWNERS itself
-CODEOWNERS @dhellmann @n1hility @kdreyer @emacchi @dchouras @eignatow @danmcp
+  CODEOWNERS @dhellmann @n1hility @kdreyer @emacchi @dchouras @eignatow @danmcp @jtanner1 @fmosca @astefanu @myochpaz
