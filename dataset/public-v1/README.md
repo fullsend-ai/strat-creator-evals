@@ -58,6 +58,15 @@ calibration anchors with the documented `score_tolerance`, and tag runs against
 this dataset as their own series (`public-v1`) — do not mix them into
 longitudinal comparisons with internal-dataset runs.
 
+**Known weak anchor — RHAIRFE-9003.** This case's input (stub) carries the
+full "MaaS Platform Admin UI" RFE, while its reference strategy covers the
+Loki-based showback migration (user-scoped dashboards, 30-day retention,
+loki-user-auth-proxy). The mismatch is pre-existing in the internal source
+data — the curated anchor's resolved triple pairs an evolved RFE text with a
+strategy of narrower scope — and is not a redaction artifact. The case remains
+a valid pipeline exercise, but treat its reference scores as a weak
+calibration anchor.
+
 ## Provenance and versioning
 
 - `MANIFEST.sha256` records the checksum of every file in this dataset.
