@@ -221,10 +221,10 @@ When tier bandwidth is healthy, loading is almost always faster (especially for 
 
 | Channel | Signal | Link |
 | --- | --- | --- |
-| `forum-psap-llmd` (C087D1DGLGP) | Original discussion: prefetch on queue entry, back-pressure detection, load-vs-recompute threshold, tier priority | [internal reference removed] |
-| `forum-psap-llmd` | Disk bandwidth limiting factors — PVC Evictor contention, back-pressure from pending jobs, secondary tier stifling | same thread |
-| `forum-psap-llmd` | Benchmark PVC Evictor disk bandwidth impact; metadata-only deletion investigation | same thread |
-| `forum-psap-llmd` | PSAP: multi-replica experiments scaling up; CephFS performance issues observed | same thread |
+| Internal discussion channel | Original discussion: prefetch on queue entry, back-pressure detection, load-vs-recompute threshold, tier priority | [internal reference removed] |
+| Internal discussion channel | Disk bandwidth limiting factors — PVC Evictor contention, back-pressure from pending jobs, secondary tier stifling | same thread |
+| Internal discussion channel | Benchmark PVC Evictor disk bandwidth impact; metadata-only deletion investigation | same thread |
+| Internal discussion channel | PSAP: multi-replica experiments scaling up; CephFS performance issues observed | same thread |
 
 ---
 

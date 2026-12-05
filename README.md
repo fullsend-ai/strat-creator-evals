@@ -21,12 +21,15 @@ Because it is a multi-step eval there is no top-level `skill:`, so the harness f
 ## The dataset is built, not shipped
 
 Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored in strat-creator** — it is materialized from real internal RFE→strategy→review triples. Every run therefore builds it:
-
 - `before_script` clones `STRAT_DATA_REPO` into a `umask 077` temp dir, authenticating with `CI_JOB_TOKEN` and falling back to `STRAT_DATA_TOKEN`. The credential is sent as an `Authorization` header rather than embedded in the URL, so it cannot leak through a git error message that echoes the remote
 - runs `eval/scripts/build_dataset.py --data-repo <dir>/<STRAT_DATA_SUBDIR>`
 - deletes the checkout immediately — only the built cases are mounted into the sandbox, and the credential never enters it
 
 `eval/scripts/stage-assets.sh` (assess-strat rubric + architecture-context) is likewise run host-side. The eval's `before_all` hook then no-ops, so a clone failure surfaces during setup rather than halfway through case 1.
+
+### Exception: the shipped public dataset
+
+`dataset/public-v1/` in this repository is a **redacted, separately-versioned public copy** of the same 24-case curated anchor set, shipped so the eval can eventually run without internal data access (see `dataset/public-v1/README.md` for the redaction scheme). It is **not** what current runs consume: the built-at-runtime flow above is unchanged, and the public copy is not yet wired into any runner. The "built, not shipped" statement above refers to the *internal* cases used by current runs.
 
 ## Confidentiality
 
@@ -38,6 +41,8 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 1. `anonymize.py` replaces every identifier with `case-NN` in `github.py`, after the summary is read and before anything is posted. Anything key-shaped that is not in the dataset is redacted outright. This is the enforcement boundary — the prompt is written into a sandbox running PR-controlled skills, so it cannot be the last word.
 
 The pseudonym → case mapping is written to `workspace/eval-results/case-map.md`, which is in this project's job artifacts and never posted. Numbering comes from the sorted dataset, so runs stay comparable. Full artifacts stay in this project's job artifacts; keep this project private.
+
+**Public dataset exception.** `dataset/public-v1/` ships a redacted public copy of the anchor set under a deliberate release decision (CC-171): internal ticket keys renumbered to a synthetic `RHAIRFE-90xx` range, customer names replaced with sector tokens, persons pseudonymized, internal links and release labels removed. Its case titles were individually assessed as publishable (features of past release cycles that have shipped); everything else about the pseudonymization model above still applies to internal runs and internal case identifiers. The public copy is versioned as a unit and never mutated — see `dataset/public-v1/README.md`.
 
 ## Security considerations
 

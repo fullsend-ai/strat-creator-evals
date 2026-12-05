@@ -34,7 +34,9 @@ mechanical verification). The classes:
    token always denotes the same (undisclosed) real customer across the whole
    dataset; the mapping is not published. Scale facts attached to a customer in
    the source (e.g. "Fintech002 - 300k documents") are retained because they are
-   technically load-bearing, with the attribution removed.
+   technically load-bearing. They stay attached to the stable pseudonym, so a
+   given pseudonym's scale profile is linkable across cases — an accepted,
+   deliberate property of this release, not an accidental attribution leak.
 3. **Person names** — comment authors become `SME (n)`; automation accounts
    become `automation bot`; names in prose become role references or
    `[name removed]`.

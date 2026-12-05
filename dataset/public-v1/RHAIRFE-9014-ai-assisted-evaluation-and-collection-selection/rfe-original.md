@@ -5,7 +5,7 @@
 
 # AI-Assisted Evaluation and Collection Selection via EvalHub Agent Skills
 
-**Target Milestone**: 3.5 EA1 **Extends**: [internal reference] (Agent Skills for Eval-Hub) **Parent Outcome**: TBD — [Outcome] AI-Assisted Evaluation Guidance and Interpretation for EvalHub
+**Extends**: [internal reference] (Agent Skills for Eval-Hub) **Parent Outcome**: TBD — [Outcome] AI-Assisted Evaluation Guidance and Interpretation for EvalHub
 
 ---
 

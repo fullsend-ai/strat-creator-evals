@@ -14,7 +14,7 @@ That's true for both MaaS showback and workload observability.
 
 ## SME (3) — 2026-01-25
 
-We can probably deliver something similar to LiteMaaS without the [usage tab](https://litellm-prod-frontend.apps.maas.redhatworkshops.io/usage) at first. For metering / billing we'd have to figure out the storage story first.
+We can probably deliver something similar to LiteMaaS without the usage tab [internal reference removed] at first. For metering / billing we'd have to figure out the storage story first.
 
 ## SME (4) — 2026-01-27
 
