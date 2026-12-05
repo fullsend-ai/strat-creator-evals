@@ -1,0 +1,6 @@
+rfe_key: RHAIRFE-9011
+strat_id: STRAT-9011
+title: 'EvalHub: Sidecar Metrics Proxy for Evaluation Performance Metrics from K8s
+  Job Pods'
+priority: Major
+size: M

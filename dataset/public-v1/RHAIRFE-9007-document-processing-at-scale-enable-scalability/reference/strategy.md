@@ -1,0 +1,218 @@
+---
+strat_id: RHAISTRAT-9007
+title: 'Document processing at scale: Enable scalability and concurrency for handling
+  a lot of users and processing a large set of documents'
+source_rfe: RHAIRFE-9007
+jira_key: RHAISTRAT-9007
+priority: Critical
+status: Refined
+---
+## Business Need (from RFE)
+**Overview:**
+
+We provide different mechanisms (to both end-users and the field for POCs) of engaging with docling and processing documents. With RHEL AI 1.x, this was covered during the 'ilab data generate' process. For POCs and debugging, users were able to install the library directly using the CLI and convert and chunk documents with that or programmatically interact with the docling-serve API to convert documents. With OpenShift AI, users are again free to interact with the library with workbenches and build different conversion pipelines or trigger API calls to docling-serve. There has also been work done by Red Hatters and the docling team to build a community operator for docling which is now available in Operator Hub on OpenShift. 
+
+Through consistent customer feedback and requests (as well as popularity of the project upstream), we have determined that users see significant value in docling and want to use it for RAG, SDG, NLP use cases, document classification use cases - at scale. 
+
+**Goal**: 
+
+Provide a solution for users to do data processing at scale. Achieve scalability and concurrency for handling a lot of users and processing a large set of documents (tens to thousands), while providing customization of conversion pipelines and chunkers for different documents and use cases.
+
+**Use Cases:** 
+
+1. Customers want a supported solution to use docling at scale (Fintech006)
+2. Customers want chunked outputs for RAG
+3. Customers need chunked outputs for SDG as well as additional processing after that to build a seed.jsonl (or other SDG inputs)
+4. Customers need converted documents for document categorization, metadata extraction etc.
+
+**Requirements:** 
+
+1. Provide a **supported** solution (Defense001, Fintech002, ConsumerGoods001, Fintech006, ITConsulting002 - want a supported version of docling), while addressing concerns for disconnected environment support (PublicSector001, Fintech007), ensuring dependencies (like VLMs) are downloaded from secure locations  (customers are concerned about downloading models from HF (Fintech008), or having to download models themselves for these tasks (Fintech007)
+2. Scale: Able to process thousands of documents (Fintech007 - thousands, Fintech002 - 300k, PublicSector001, Fintech006 -' millions of docs, hundreds-thousands - 10 participants from Document survey by UXR)
+3. Able to handle multiple concurrent users (PublicSector001 - scale to 1500 users, Fintech006), and parallel requests from each potentially
+4. Real-time document processing (i.e. benchmark and provide guidance on real-time processing availability based on number of pages/document size/available RAM) (PublicSector003, ) - allow this to be user-driven or triggered through an application/event (limited: up until a certain tested number/size of documents)
+5. Batch processing for larger scale of documents - allow this to be user-driven or triggered through an application/event (Fintech006)
+6. Solution should provide instrumentation and telemetry - provide insight into processing times expected
+7. Enable **customization**: 
+
+  1. visibility and control over customizable knobs in conversion and chunking
+  2. Allow users to bring their own custom models, functions, custom chunkers based on use cases (Fintech002, Fintech003, RAG team)
+  3. Ensure users are able to use different versions of docling in the same cluster. This is pertinent because some namespaces might require a stable version of docling for critical use cases vs some might have more tolerance for the recent releases for experimentation (PublicSector001)
+
+**Acceptance Criteria:** 
+
+1. Clear definition of what artifact we'll distribute, support and how, while meeting customer requirements
+2. Clear documentation of how to deploy and customize docling and the final artifact
+3. Test and get feedback from customers - early customers could be potentially
+4. Solution works across on-prem, cloud, for disconnected environments
+
+**Potential Solutions:** 
+
+1. Extend the docling operator to support these use cases and requirements
+2. Distribute docling and related orchestration as a helm chart or a container with queuing services etc
+3. Eventually, provide ability to programmatically interact with docling through the llama-stack API
+
+**Nice to haves:** 
+
+1. Can we generate a conversion report of the pipelines used for the documents? (ConsumerGoods001 wanted conversion pipelines to be supported, documented, maintained for long-term use)
+2. Establish data lineage through the process
+
+**Additional Resources:** [Customer Interview Repository|[internal reference removed]]
+
+## Strategy (AI Generated by Agentic SDLC Pipeline)
+<!-- DO NOT manually modify this section. It is generated and maintained by the pipeline. -->
+<!-- Use the Staff Engineer Input section below to provide corrections or guidance. -->
+
+### TL;DR
+
+Deliver a supported, scalable document processing solution built on docling, deployable on RHOAI via a Kubernetes-native operator or Helm chart. The solution provides concurrent multi-user document conversion and chunking through docling-serve with horizontal scaling, configurable conversion pipelines, and integration points for RAG, SDG, and agentic workflows. The automation bot has flagged that this scope may need splitting into 3 distinct deliverables.
+
+**Components**: docling-serve (new to RHOAI), llama-stack-distribution (File Processor API integration)
+
+### Technical Approach
+
+The RFE identifies four core requirements: (1) a supported, enterprise-grade document processing solution; (2) scalability to handle thousands to millions of documents; (3) concurrent multi-user access; and (4) customizable conversion pipelines and chunkers. The automation bot has flagged that this scope may require splitting into 3 distinct deliverables. This strategy addresses the end-to-end solution but acknowledges that implementation phasing may be needed.
+
+**Deployment Artifact**: The primary deployment artifact is docling-serve, a FastAPI-based service that wraps the docling library and exposes REST APIs for document conversion and chunking. Docling-serve already exists as a community project with an operator available in OperatorHub. For RHOAI, docling-serve must be built through the Konflux pipeline with UBI9 base images, FIPS-compliant Python (system OpenSSL), and multi-architecture support (amd64 at minimum). The RHOAI supply chain onboarding is significant -- the automation bot noted that "docling is not a shipped RHOAI component requiring significant supply chain onboarding."
+
+**Scalability Architecture**: For batch processing of large document sets (thousands to millions), docling-serve alone is insufficient -- a queuing and orchestration layer is needed. The proposed architecture uses: (1) docling-serve pods scaled horizontally behind a Kubernetes Service, with HPA or Kueue-managed workers for burst capacity; (2) a message queue (Redis or RabbitMQ) for job submission and progress tracking; (3) an orchestration layer (potentially KFP -- Kubeflow Pipelines) for batch job management, as identified in the tech review comment ("At the minimum, KFP will be our orchestrator"). For real-time processing (single documents or small batches), direct REST API calls to docling-serve are sufficient.
+
+**Concurrent Multi-User Access**: Docling-serve supports concurrent requests natively via FastAPI's async architecture. For PublicSector001 scenario (scale to 1500 users), horizontal pod autoscaling behind a load-balanced service is required. Rate limiting per user/namespace can be implemented via Kuadrant or Kubernetes resource quotas.
+
+**Customization**: The RFE requires visibility and control over conversion pipelines and chunkers, user-provided custom models/functions, and version isolation across namespaces. Docling-serve supports configurable conversion pipelines via its API. For custom chunkers and models, the solution must allow users to mount custom model files or extend the base image. For version isolation (PublicSector001 requirement: different docling versions per namespace), the operator should support deploying multiple docling-serve instances with different container image tags per namespace.
+
+**Disconnected Environment Support**: Multiple customers (PublicSector001, Fintech007) require disconnected deployment. Docling uses VLMs (Vision Language Models) for table and image extraction. These models must be pre-bundled in the container image or downloadable from a customer-configured model registry, not from HuggingFace at runtime. The container image build must include the required VLMs.
+
+**Llama Stack Integration**: [internal reference] adds the File Processor API to the llama-stack-distribution with a remote::docling-serve provider. This strategy provides the docling-serve endpoint that the Llama Stack remote provider connects to, enabling agentic and RAG workflows to use document processing through a unified API.
+
+### Affected Components
+
+| Component | Change | Owner Team |
+|-----------|--------|------------|
+| docling-serve | New RHOAI component: Konflux build, UBI9 image, FIPS compliance, operator or Helm chart | Data Processing |
+| docling-serve-operator (optional) | Kubernetes operator for managing docling-serve instances with scaling, version management | Data Processing |
+| llama-stack-distribution | Remote docling-serve provider configuration (covered by [internal reference]) | Data Processing |
+
+### Impacted Teams
+
+| Team | Components Owned | Involvement |
+|------|-----------------|-------------|
+| Data Processing | docling-serve, docling-serve-operator | Primary: build, deploy, scale, customize docling-serve |
+| Platform (Build) | Konflux pipeline, supply chain | Secondary: onboard docling-serve into RHOAI build pipeline |
+| RAG / Llama Stack | llama-stack-distribution | Secondary: consume docling-serve via File Processor API |
+| KFP | data-science-pipelines | Consultative: batch orchestration via KFP pipelines |
+
+### High Level Requirements
+
+- [P0] Supported docling-serve deployment on RHOAI with Konflux-built UBI9 images
+- [P0] REST API for document conversion and chunking (PDF, DOCX, PPTX, HTML)
+- [P0] Horizontal scaling for concurrent document processing
+- [P0] Disconnected environment support with pre-bundled VLMs
+- [P1] Batch processing orchestration for large document sets (thousands+)
+- [P1] Customizable conversion pipelines and chunkers via API
+- [P1] Version isolation: multiple docling-serve versions per cluster
+- [P2] Conversion pipeline reports and telemetry (processing times, throughput)
+- [P2] Custom model/function support for user-provided chunkers
+
+### Dependencies
+
+| Dependency | Type | Status | Impact if Blocked |
+|------------|------|--------|-------------------|
+| docling Python library (upstream) | External | Exists | Core conversion engine |
+| docling-serve (upstream) | External | Exists (community operator in OperatorHub) | Deployment artifact |
+| Konflux build pipeline onboarding | Internal | Not started | Blocks supported image builds; automation bot flagged this as significant |
+| [internal reference] (File Processor API) | Internal | In progress | Llama Stack integration depends on docling-serve endpoint |
+| KFP (batch orchestration) | Internal | Exists | Batch processing at scale requires an orchestrator |
+| FIPS-compliant Python dependencies | Internal | Needs validation | docling dependencies must use system OpenSSL (architecture context: PLATFORM.md) |
+
+### Non-Functional Requirements
+
+- **Security**: All container images must be FIPS-compliant. Python packages must use system OpenSSL, not bundled OpenSSL (architecture context: PLATFORM.md -- FIPS compliance). VLM model files must be sourced from secure, customer-controlled locations (RFE: customer concerns).
+- **Performance**: The RFE references "real-time document processing" with guidance on expected processing times based on document size and available RAM. Benchmarks must be produced and documented (RFE requirement 6: instrumentation and telemetry).
+- **Scalability**: Must handle 1500 concurrent users (RFE: PublicSector001) and process hundreds of thousands of documents (RFE: customer volumes of 300k to millions). Exact throughput targets need PM definition -- flagged in Open Questions.
+- **Backwards Compatibility**: This is a new component. No backwards compatibility concerns.
+
+### Out-of-Scope
+
+- GPU-accelerated document processing within the docling-serve container (use external GPU resources for VLM inference)
+- SDG (Synthetic Data Generation) pipeline integration beyond providing chunked output
+- Dashboard UI for document processing management
+- Data lineage tracking (listed as "nice to have" in the RFE)
+- Custom conversion pipeline report generation (listed as "nice to have" in the RFE)
+- Document processing as a managed service (MaaS-style API key management)
+
+### Acceptance Criteria (Proposed -- requires PM/Engineering validation)
+
+- Given a RHOAI cluster with docling-serve deployed, when a user sends a PDF to the conversion API, then the API returns extracted text content as structured chunks, measured by a non-empty response with valid chunk objects.
+- Given a docling-serve deployment with HPA configured, when 100 concurrent users submit documents simultaneously, then all requests are processed without errors, measured by zero HTTP 5xx responses and all jobs completing within the configured timeout.
+- Given a batch of 1000 documents submitted via the orchestration layer, when processing completes, then all documents are converted and chunked, measured by a job completion status showing 1000/1000 documents processed.
+- Given a disconnected RHOAI cluster with no internet access, when docling-serve is deployed and a user submits a document requiring VLM extraction, then the VLM model loads from the bundled image and conversion succeeds, measured by a successful response without external network calls.
+- Given two namespaces each running different versions of docling-serve, when users in each namespace submit documents, then each receives results from their namespace's docling version, measured by the version header in API responses.
+- A document exists defining the supported deployment artifact, deployment instructions, and customization options.
+
+### Effort Estimate
+
+**Size: L** (6-9 sprints). Supply chain onboarding for docling-serve is significant (Konflux build, UBI9 rebase, FIPS validation, VLM bundling). The scalability layer (queuing, batch orchestration) requires integration with KFP or a custom job controller. The customization requirements (pluggable chunkers, version isolation) add complexity. Cross-team coordination with RAG, Llama Stack, and KFP teams adds overhead. The automation bot's flag about splitting into 3 deliverables suggests phased delivery.
+
+### Risks
+
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| docling Python dependencies fail FIPS compliance validation | Cannot ship as supported RHOAI component | Validate docling dependency chain early in supply chain onboarding; isolate non-compliant dependencies and find alternatives |
+| VLM models are too large to bundle in container image | Disconnected deployment fails; image pull times increase | Provide a sidecar model-loading pattern or PVC-based model storage; document image size trade-offs |
+| Scope is too large for a single strategy | Delivery slips; phased plan unclear | Follow automation bot's recommendation to split into 3 deliverables: (1) supported docling-serve deployment, (2) batch/scale orchestration, (3) customization and version isolation |
+| KFP is not the right orchestrator for batch document processing | Batch processing requires a different architecture | Evaluate Ray as an alternative orchestrator during sprint 1; Ray is already a RHOAI component |
+
+### Assumptions
+
+- docling-serve is the correct deployment artifact for RHOAI (vs. a custom service) -- needs validation with PM
+- docling Python dependencies can be made FIPS-compliant on UBI9 Python 3.12 -- needs validation
+- KFP is the orchestrator for batch processing -- stated in tech review comment, needs validation
+- The community docling operator can be used as a starting point for the RHOAI operator -- needs validation
+- VLMs required for docling (table extraction, image understanding) can be pre-bundled in a reasonably-sized container image -- needs validation
+
+### Open Questions
+
+| Question | Why It Matters | Owner |
+|----------|---------------|-------|
+| Should this strategy be split into 3 deliverables as the automation bot recommended? | Determines delivery phasing and sprint planning | Data Processing PM |
+| What are the target throughput benchmarks (documents/minute per pod)? | Required for HPA configuration and customer guidance (RFE requirement 6) | Data Processing Engineering |
+| What VLMs does docling require, and what is the total model size? | Determines container image strategy for disconnected environments | Data Processing Engineering |
+| Should the orchestration layer use KFP or Ray for batch processing? | Both are RHOAI components; architecture decision needed | Data Processing Engineering |
+| How does this relate to [internal reference] (related data processing work)? | May share infrastructure or create conflicts | Data Processing PM |
+| What is the image size impact of bundling docling with VLMs? | May affect deployment time and storage requirements | Data Processing Engineering |
+
+### Supporting Documentation
+
+- Source RFE: RHAIRFE-9007
+- Architecture context: PLATFORM.md (FIPS compliance, Konflux build pipeline, component inventory)
+- Architecture context: llama-stack-distribution.md (File Processor API, docling-serve remote provider)
+- Related: [internal reference removed] -- File Processor API in Llama Stack (includes docling-serve as remote provider)
+- Related: [internal reference removed] -- related data processing work
+- Customer Interview Repository: [internal reference removed]
+- Design doc: _To be created_
+- ADR: _To be created if needed_
+
+### Prerequisites & Process Gates
+
+| Prerequisite | Status | Notes |
+|-------------|--------|-------|
+| Architecture Review | _Pending human review_ | automation bot recommends scope splitting |
+| ODH/RHOAI Build Onboarding | _Pending human review_ | docling-serve requires significant Konflux onboarding |
+| Licence Validation | _Pending human review_ | docling and dependency licenses need validation |
+| Accelerator/Package Support | _Pending human review_ | VLM model packaging for disconnected environments |
+| Documentation Support | _Pending human review_ | Deployment, customization, and benchmark documentation |
+| UXD Support | _Pending human review_ | |
+| Performance Team Support | _Pending human review_ | Throughput benchmarking and scaling guidance |
+
+## Staff Engineer Input
+
+<!-- HIGH-PRIORITY: Content here is used as primary guidance during strategy refinement. -->
+
+<!-- Add technical corrections, architectural direction, component preferences, or domain expertise below. -->
+
+<!-- Write it using declarative, cumulative form; policy and statement that shall always be valid in any iteration of the STRAT Refinement -->
+
+<!-- This input takes priority over architecture context when they conflict. -->
+
+<!-- After review: address findings below, then remove the needs_attention label in Jira. -->

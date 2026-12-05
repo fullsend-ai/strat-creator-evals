@@ -1,0 +1,5 @@
+rfe_key: RHAIRFE-9010
+strat_id: STRAT-9010
+title: Deprecate and remove the Evaluation API from Llama Stack distribution
+priority: Major
+size: S

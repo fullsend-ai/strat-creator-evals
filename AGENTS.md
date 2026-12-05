@@ -95,6 +95,12 @@ internal RFE and strategy content. Therefore:
   from the summary, so a subset run labels cases the same way a full run does.
 - Full run artifacts stay in this project's GitLab job artifacts. Keep this project
   private.
+- **Public dataset exception.** `dataset/public-v1/` is a redacted public copy of the
+  anchor set shipped under a deliberate release decision (CC-171) — synthetic keys,
+  sector-token customer pseudonyms, pseudonymized persons, no internal links or release
+  labels. Its titles were assessed as publishable (shipped features of past release
+  cycles). Everything else in this Confidentiality section still governs internal
+  runs and internal case identifiers; see `dataset/public-v1/README.md`.
 - `print_config` redacts userinfo from `STRAT_DATA_REPO` — GitLab cannot mask a value
   containing `/`, so a URL with an embedded token would otherwise print in full.
 

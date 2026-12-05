@@ -1,0 +1,8 @@
+feasibility: 2
+testability: 2
+scope: 2
+architecture: 2
+total: 8
+recommendation: approve
+source_run: 'redacted'
+reference_strat_id: STRAT-9010

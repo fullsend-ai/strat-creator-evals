@@ -1,0 +1,16 @@
+expected_scores:
+  feasibility: 1
+  testability: 1
+  scope: 1
+  architecture: 1
+  total: 4
+expected_recommendation: revise
+expected_size: L
+score_tolerance: 1
+difficulty: hard
+tags:
+- size:L
+- band:4
+- revise
+note: expected_* are the production reference (single-sample assess-strat scorer).
+  Use as a calibration anchor, not a hard gate — score_tolerance applies.
