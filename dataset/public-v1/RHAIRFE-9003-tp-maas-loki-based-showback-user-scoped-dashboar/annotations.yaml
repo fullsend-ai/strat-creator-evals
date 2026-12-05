@@ -14,3 +14,11 @@ tags:
 - approve
 note: expected_* are the production reference (single-sample assess-strat scorer).
   Use as a calibration anchor, not a hard gate — score_tolerance applies.
+calibration:
+  weak_anchor: true
+  reason: >-
+    Input (stub) carries the full "MaaS Platform Admin UI" RFE while the
+    reference strategy covers the narrower Loki-based showback migration --
+    a scope mismatch pre-existing in the internal source data, not a
+    redaction artifact. Valid as a pipeline exercise; exclude from strict
+    score calibration (see dataset README).

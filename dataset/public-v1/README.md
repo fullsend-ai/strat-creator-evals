@@ -75,3 +75,6 @@ calibration anchor.
   comparable over time.
 - The redaction key map (original↔synthetic keys and customer tokens) is
   private and is not, and will not be, published.
+
+Weak anchors are also flagged machine-readably: `calibration.weak_anchor: true`
+in the case's `annotations.yaml`, with the reason inline.
