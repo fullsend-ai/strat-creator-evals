@@ -1,0 +1,5 @@
+rfe_key: RHAIRFE-9009
+strat_id: STRAT-9009
+title: Responses API Tool Calling Parity with Chat Completions
+priority: Major
+size: M

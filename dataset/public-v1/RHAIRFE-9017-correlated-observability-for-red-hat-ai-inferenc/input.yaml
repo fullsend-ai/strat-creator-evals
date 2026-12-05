@@ -1,0 +1,6 @@
+rfe_key: RHAIRFE-9017
+strat_id: STRAT-9017
+title: Correlated Observability for Red Hat AI Inference Workloads (Metrics, Traces,
+  Logs)
+priority: Major
+size: XL

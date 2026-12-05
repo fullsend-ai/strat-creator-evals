@@ -1,0 +1,6 @@
+rfe_key: RHAIRFE-9018
+strat_id: STRAT-9018
+title: 'Adaptive KV Cache Offloading: Prefetching, Back-Pressure, and Load-vs-Recompute
+  in vLLM'
+priority: Major
+size: XL

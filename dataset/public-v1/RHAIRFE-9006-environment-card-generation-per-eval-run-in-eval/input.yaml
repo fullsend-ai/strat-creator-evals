@@ -1,0 +1,5 @@
+rfe_key: RHAIRFE-9006
+strat_id: STRAT-9006
+title: Environment Card Generation per-eval run in eval-hub
+priority: Major
+size: M
