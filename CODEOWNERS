@@ -1,16 +1,16 @@
-# CODEOWNERS for redhat/rhel-ai/agentic-ci/strat-creator-eval
+# CODEOWNERS for fullsend-ai/strat-creator-evals
 #
-# This file defines code ownership for merge request approvals.
-# When code_owner_approval_required is enabled on the protected branch,
-# at least one code owner must approve before an MR can be merged.
+# At least one code owner must approve before a pull request targeting main
+# can be merged (org ruleset: require_code_owner_review).
 #
-# Syntax: <pattern> <@owner1> <@owner2> ...
-# Docs:   https://docs.gitlab.com/ee/user/project/codeowners/
+# Owner set reconciled 2026-12-05 (CC-171): the previous file was carried over
+# from the GitLab mirror and listed GitLab handles that do not resolve on
+# GitHub (@jtanner1, @eignatow, @myochpaz) plus owners no longer in the
+# fullsend org. It now lists the repo's active maintainer team.
 #
-# To update: edit this file in an MR and get approval from a current code owner.
+# To update: edit this file in a PR and get approval from a current code owner.
 
-# Code owners; source: https://rover.redhat.com/groups/group/gitlab-rhelai-agentic-ci-maintainers
-  * @dhellmann @n1hility @kdreyer @emacchi @dchouras @gtrotman @danmcp @mprpic2 @eignatow @jtanner1 @fmosca @astefanu @myochpaz
+* @jctanner @MichaelYochpaz @fege @astefanutti @ederign
 
 # Only these owners can approve changes to CODEOWNERS itself
-  CODEOWNERS @dhellmann @n1hility @kdreyer @emacchi @dchouras @eignatow @danmcp @jtanner1 @fmosca @astefanu @myochpaz
+CODEOWNERS @jctanner @MichaelYochpaz @fege @astefanutti @ederign
