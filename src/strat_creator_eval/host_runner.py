@@ -447,7 +447,7 @@ def resolve_interpreter(python: str) -> str:
     left for PATH lookup. ``abspath`` rather than ``resolve``: a venv interpreter
     is a symlink and must keep its own path to find its site-packages.
     """
-    separators = {os.sep, os.altsep} - {None}
+    separators = [sep for sep in (os.sep, os.altsep) if sep]
     if any(sep in python for sep in separators):
         return os.path.abspath(python)
     return python
