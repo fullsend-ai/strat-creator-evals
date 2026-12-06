@@ -140,8 +140,10 @@ no CA bundle. The `before_script` therefore also writes the same dict to
 check judges need nothing: they run in-process and already inherit `os.environ`.
 That asymmetry is what made the 2026-08-11 run look healthy — the three LLM
 judges scored while `architecture_score` errored out three samples for three,
-at zero turns and zero cost. `tests/test_ci_config_patch.py` runs the real
-embedded source and guards both paths.
+at zero turns and zero cost. `tests/test_ci_config_patch.py` used to run the
+real embedded source and guard both paths; it was retired with the other
+GitLab-CI invariant tests when the public lane landed (#3), so a change to
+that patch now has no automated guard.
 
 ## Repository Structure
 
@@ -162,6 +164,11 @@ src/strat_creator_eval/
                   gateway/provider lifecycle. Exists because agentic-ci's own
                   sandbox module hardcodes the name "ci".
   shard.py      — Pure case-splitting and result-merging for sharded runs.
+  host_runner.py — Public lane: drives the pinned harness scripts on a GitHub
+                  Actions host against dataset/public-v1, with fullsend as the
+                  execution runtime. Entry point: python -m strat_creator_eval.host_runner.
+  baseline.py   — Locates a downloaded previous run and stages it for
+                  report.py --baseline (public lane).
 
 tests/
   test_cli.py    — CLI: quick-case discovery, env normalization, workdir validation.
@@ -169,7 +176,35 @@ tests/
   test_github.py — GitHub PR posting (JWT, token exchange, comment lifecycle,
                    pseudonymization of the posted body).
   test_anonymize.py — Case-ID mapping, redaction of unmapped keys, mapping file.
+  test_host_runner.py — Public lane: selection contract, profile overlay,
+                   isolation cap, failure semantics, provenance (dry run).
+  test_baseline.py — Baseline artifact location, symlink refusal, staging.
 ```
+
+## Public Lane (`host_runner.py`)
+
+The GitHub Actions lane runs the harness on the host, not inside one OpenShell
+sandbox: `workspace.py → execute.py → collect.py → score.py judges → report.py`
+from agent-eval-harness **v1.70.0** (`945cf608`, checked against `git rev-parse`).
+The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintainer.
+
+- **Selection is validated first** (`--quick-mode` | `--cases` | full,
+  `--parallelism`, `--baseline-run`); `--validate-only` exits there so the
+  workflow fails closed before any credential step.
+- **Dataset.** `dataset.path` resolves against the root config's directory
+  (`EvalConfig.resolve_path`), so the overlay sets an *absolute* path to
+  `--dataset` (default `dataset/public-v1`).
+- **Profile.** strat-creator's `eval/profiles/fullsend.yaml` if present, else a
+  host-side overlay changing only `runner` (`type: fullsend`, `--forge github`)
+  and blanking the Jira variables. Never `models.*`.
+- **Isolation.** Each case and step is its own `fullsend run`, each in its own
+  OpenShell sandbox, so concurrent cases never share `/tmp/strat-assess/review`.
+  A step left on a host-side runner forces `--parallelism 1`.
+- **Prerequisite.** The fullsend runner needs an agent registered in
+  strat-creator's `.fullsend/config.yaml` (default name `strat-creator-eval`,
+  cf. epic-creator's `epic-creator-eval`). The runner refuses to start without it.
+- **Exit codes.** A threshold FAIL is nonzero, returned after the report. An empty
+  run is collected but never judged. Validation failures exit 2.
 
 ## Required CI/CD Variables
 

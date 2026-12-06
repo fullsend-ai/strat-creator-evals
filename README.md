@@ -29,7 +29,7 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 
 ### Exception: the shipped public dataset
 
-`dataset/public-v1/` in this repository is a **redacted, separately-versioned public copy** of the same 24-case curated anchor set, shipped so the eval can eventually run without internal data access (see `dataset/public-v1/README.md` for the redaction scheme). It is **not** what current runs consume: the built-at-runtime flow above is unchanged, and the public copy is not yet wired into any runner. The "built, not shipped" statement above refers to the *internal* cases used by current runs.
+`dataset/public-v1/` in this repository is a **redacted, separately-versioned public copy** of the same 24-case curated anchor set, shipped so the eval can eventually run without internal data access (see `dataset/public-v1/README.md` for the redaction scheme). It is **not** what current runs consume: the built-at-runtime flow above is unchanged, and the public copy is consumed only by the public lane runner (`python -m strat_creator_eval.host_runner`, see `host_runner.py`). The "built, not shipped" statement above refers to the *internal* cases used by current runs.
 
 ## Confidentiality
 
