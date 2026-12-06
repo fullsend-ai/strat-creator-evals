@@ -35,9 +35,9 @@ What it adds around them:
   share a ``/tmp``. The fullsend runner invokes ``fullsend run`` once per case and
   step, each against its own case workspace, and fullsend provisions and tears
   down a dedicated OpenShell sandbox for each invocation — so concurrent cases do
-  not share a ``/tmp``. Any other runner executes on this host, where they would;
-  if the merged config leaves any step on a non-fullsend runner, parallelism is
-  forced to 1.
+  not share a ``/tmp``. A merged config that leaves any execution step on another
+  runner is refused before anything runs, so no evaluated skill executes on this
+  host.
 - **Failure semantics.** A threshold FAIL from ``score.py judges`` is a nonzero
   exit, returned only after the report is written (the workflow's upload step runs
   ``if: always()``). A failed execution is still collected, judged and reported. A
@@ -76,7 +76,8 @@ DEFAULT_CONFIG = "eval/strat-refine.yaml"
 UPSTREAM_PROFILE = "eval/profiles/fullsend.yaml"
 DEFAULT_FULLSEND_AGENT = "strat-creator-eval"
 DEFAULT_PARALLELISM = 12
-DEFAULT_DATASET = Path(__file__).resolve().parents[2] / "dataset" / "public-v1"
+DEFAULT_DATASET_NAME = "public-v1"
+DEFAULT_DATASET_RELPATH = Path("dataset") / DEFAULT_DATASET_NAME
 
 HARNESS_SCRIPTS = Path("skills") / "eval-run" / "scripts"
 _REQUIRED_SCRIPTS = ("workspace.py", "execute.py", "collect.py", "score.py", "report.py")
@@ -148,8 +149,28 @@ def _verify_manifest(dataset: Path, manifest: Path) -> None:
         raise HostRunnerError(f"files not covered by {MANIFEST_NAME}: {', '.join(unlisted)}")
 
 
+def default_dataset(module_file: str | Path = __file__, cwd: Path | None = None) -> Path:
+    """The shipped ``dataset/public-v1`` of this repository's checkout.
+
+    From a source tree (or an editable install) the checkout is two levels above
+    this module. A regular install puts the module under site-packages, where no
+    dataset is packaged, so the checkout is then taken to be the working directory
+    (the root of this repository, where the workflow runs). Pass ``--dataset`` to
+    name any other location.
+    """
+    in_tree = Path(module_file).resolve().parents[2] / DEFAULT_DATASET_RELPATH
+    if in_tree.is_dir():
+        return in_tree
+    return (cwd or Path.cwd()) / DEFAULT_DATASET_RELPATH
+
+
 def inspect_dataset(path: Path) -> DatasetInfo:
-    """Validate a dataset directory and list its cases (sorted, as the harness does)."""
+    """Validate a dataset directory and list its cases (sorted, as the harness does).
+
+    The shipped ``public-v1`` must carry a nonempty ``MANIFEST.sha256``: a lost
+    manifest would otherwise turn off integrity checking before a paid run. Any
+    other dataset may omit it.
+    """
     if path.is_symlink() or not path.is_dir():
         raise HostRunnerError(f"dataset directory not found: {path}")
     dataset = path.resolve()
@@ -166,6 +187,12 @@ def inspect_dataset(path: Path) -> DatasetInfo:
     if manifest.is_file():
         _verify_manifest(dataset, manifest)
         digest = _sha256(manifest)
+    if dataset.name == DEFAULT_DATASET_NAME and (
+        not manifest.is_file() or manifest.stat().st_size == 0
+    ):
+        raise HostRunnerError(
+            f"{dataset.name} requires a nonempty {MANIFEST_NAME} to verify its contents"
+        )
     return DatasetInfo(path=dataset, version=dataset.name, manifest_sha256=digest, cases=cases)
 
 
@@ -234,20 +261,14 @@ def default_run_url(env: Mapping[str, str]) -> str:
     return f"{url}/attempts/{attempt}" if attempt else url
 
 
-def effective_parallelism(requested: int, runner_types: Sequence[str], case_count: int) -> int:
-    """Cap parallelism so no two cases can share a ``/tmp`` (see module docstring)."""
+def effective_parallelism(requested: int, case_count: int) -> int:
+    """Never run more cases at once than there are cases (see module docstring).
+
+    Every step runs through fullsend (``check_fullsend_runners``), one sandbox per
+    case, so concurrent cases never share a ``/tmp``.
+    """
     if requested < 1:
         raise HostRunnerError("--parallelism must be a positive integer")
-    host_side = sorted({t for t in runner_types if t != "fullsend"})
-    if host_side:
-        if requested > 1:
-            print(
-                f"WARNING: step runner(s) {', '.join(host_side)} execute on this host, "
-                "where concurrent cases would share /tmp/strat-assess/review; "
-                "forcing --parallelism 1",
-                flush=True,
-            )
-        return 1
     return max(1, min(requested, case_count))
 
 
@@ -328,12 +349,46 @@ def build_overlay(
     return overlay
 
 
+def _extends_chain(start: Path) -> set[Path]:
+    """Every config file ``start`` extends, directly or transitively (resolved paths)."""
+    chain: set[Path] = set()
+    pending = [start.resolve()]
+    visited: set[Path] = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        try:
+            data = yaml.safe_load(current.read_text())
+        except (OSError, yaml.YAMLError) as exc:
+            raise HostRunnerError(f"cannot read eval config {current}: {exc}") from None
+        extends = data.get("extends") if isinstance(data, dict) else None
+        for entry in extends if isinstance(extends, list) else [extends]:
+            if isinstance(entry, str) and entry:
+                parent = (current.parent / entry).resolve()
+                chain.add(parent)
+                pending.append(parent)
+    return chain
+
+
 def write_overlay(
     strat_creator: Path, base_config: Path, dataset: Path, agent: str, dest_dir: Path
 ) -> tuple[Path, str]:
-    """Write the overlay into ``dest_dir``; return its path and the profile source."""
+    """Write the overlay into ``dest_dir``; return its path and the profile source.
+
+    An upstream profile replaces the synthesized one only when it extends the
+    selected ``base_config``; otherwise the run would evaluate a different suite
+    than the one named (and recorded in provenance), so it is refused.
+    """
     upstream = strat_creator.resolve() / UPSTREAM_PROFILE
     if upstream.is_file():
+        if base_config.resolve() not in _extends_chain(upstream):
+            raise HostRunnerError(
+                f"{UPSTREAM_PROFILE} does not extend the selected config "
+                f"{base_config.name}; "
+                "select the config the profile extends, or make the profile extend it"
+            )
         base, source, synthesize = upstream, f"upstream {UPSTREAM_PROFILE}", False
     else:
         base, source, synthesize = base_config, "synthesized", True
@@ -366,7 +421,9 @@ class ConfigProbe:
 # execute.py will (so a config the harness rejects fails here, before any
 # spend) and reports what the orchestration needs to check.
 _PROBE_SOURCE = """\
-import json, sys
+import sys
+sys.path.insert(0, sys.argv[2])
+import json
 from agent_eval.config import EvalConfig
 cfg = EvalConfig.from_yaml(sys.argv[1])
 runners = [s.runner or cfg.runner for s in cfg.execution.steps] or [cfg.runner]
@@ -381,17 +438,19 @@ print(json.dumps({
 """
 
 
-def probe_config(
-    python: str, harness: Path, overlay: Path, cwd: Path, env: Mapping[str, str]
-) -> ConfigProbe:
-    """Load the merged config with the pinned harness and report on it."""
-    probe_env = dict(env)
-    probe_env["PYTHONPATH"] = os.pathsep.join(
-        p for p in (str(harness.resolve()), env.get("PYTHONPATH", "")) if p
-    )
+def probe_config(python: str, harness: Path, overlay: Path, env: Mapping[str, str]) -> ConfigProbe:
+    """Load the merged config with the pinned harness and report on it.
+
+    The strat-creator checkout is PR-controlled, so nothing in it may reach the
+    probe's import path: the interpreter runs in isolated mode (``-I``: no current
+    directory or script directory on ``sys.path``, ``PYTHON*`` variables ignored),
+    from the trusted directory holding the overlay, and the only path added is
+    the verified harness checkout.
+    """
+    probe_env = {k: v for k, v in env.items() if k != "PYTHONPATH"}
     result = subprocess.run(
-        [python, "-c", _PROBE_SOURCE, str(overlay)],
-        cwd=cwd,
+        [python, "-I", "-c", _PROBE_SOURCE, str(overlay), str(harness.resolve())],
+        cwd=overlay.parent,
         env=probe_env,
         capture_output=True,
         text=True,
@@ -457,6 +516,20 @@ def check_fullsend_agents(strat_creator: Path, targets: Sequence[FullsendTarget]
                 ".fullsend/epic-creator/epic-creator-eval.yaml); pass --fullsend-agent "
                 "to name a different one."
             )
+
+
+def check_fullsend_runners(runner_types: Sequence[str]) -> None:
+    """Fail closed unless every effective execution-step runner is fullsend.
+
+    A step left on any other runner would execute evaluated skills on this host
+    (outside a fullsend sandbox, and sharing ``/tmp`` between concurrent cases).
+    """
+    host_side = sorted({t for t in runner_types if t != "fullsend"})
+    if host_side:
+        raise HostRunnerError(
+            f"the merged eval config runs step(s) with runner(s) {', '.join(host_side)}; "
+            "the public lane runs the suite through fullsend only"
+        )
 
 
 def child_env(base: Mapping[str, str], runs_root: Path) -> dict[str, str]:
@@ -648,8 +721,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dataset",
         type=Path,
-        default=DEFAULT_DATASET,
-        help="dataset directory (default: this repository's dataset/public-v1)",
+        default=None,
+        help=f"dataset directory (default: this repository's {DEFAULT_DATASET_RELPATH})",
     )
     parser.add_argument(
         "--config",
@@ -721,7 +794,7 @@ def main(argv: Sequence[str] | None = None, *, run_cmd: CommandRunner = run_comm
 def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner) -> int:
     # 1. Selection — nothing but this repository's dataset is needed, so the
     #    workflow can run it before any credential step.
-    dataset = inspect_dataset(args.dataset)
+    dataset = inspect_dataset(args.dataset or default_dataset())
     selection = resolve_selection(dataset.cases, quick_mode=args.quick_mode, cases=args.cases)
     run_id = validate_run_id(args.run_id or default_run_id(dataset.version, env))
     if args.baseline_run is not None and not args.baseline_run.is_dir():
@@ -758,15 +831,14 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
         overlay, profile_source = write_overlay(
             strat_creator, base_config, dataset.path, args.fullsend_agent, Path(tmp)
         )
-        probe = probe_config(args.python, args.harness, overlay, strat_creator, harness_env)
+        probe = probe_config(args.python, args.harness, overlay, harness_env)
         if Path(probe.dataset_path).resolve() != dataset.path:
             raise HostRunnerError(
                 f"the merged config reads its dataset from {probe.dataset_path}, not {dataset.path}"
             )
+        check_fullsend_runners(probe.runner_types)
         check_fullsend_agents(strat_creator, probe.fullsend)
-        parallelism = effective_parallelism(
-            args.parallelism, probe.runner_types, len(selection.cases)
-        )
+        parallelism = effective_parallelism(args.parallelism, len(selection.cases))
 
         # 4. Run directory and baseline — the last checks before spend.
         eval_runs_dir = runs_root / probe.eval_name
@@ -799,6 +871,10 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
         try:
             result = run_pipeline(plan, run_cmd)
         finally:
+            if baseline_id is not None:
+                # Keep the uploaded runs dir to this run alone, so its artifact
+                # can itself serve as the next --baseline-run.
+                baseline_mod.unstage(eval_runs_dir, baseline_id)
             run_dir.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(overlay, run_dir / PROFILE_COPY_NAME)
             write_provenance(

@@ -31,7 +31,7 @@ class BaselineError(ValueError):
     """The baseline artifact cannot be located or staged safely."""
 
 
-def refuse_symlinks(root: Path) -> None:
+def reject_symlinks(root: Path) -> None:
     """Raise if ``root`` or anything below it is a symlink."""
     if root.is_symlink():
         raise BaselineError(f"baseline path is a symlink: {root}")
@@ -50,7 +50,7 @@ def locate_run(root: Path) -> Path:
     """Return the single run directory inside a downloaded baseline artifact."""
     if not root.is_dir():
         raise BaselineError(f"baseline directory not found: {root}")
-    refuse_symlinks(root)
+    reject_symlinks(root)
     candidates = [p for p in (root, *root.rglob("*")) if p.is_dir() and _is_run_dir(p)]
     # Keep the outermost: anything nested inside a run is part of that run.
     outermost = [p for p in candidates if not any(c in p.parents for c in candidates)]
@@ -80,7 +80,21 @@ def stage(run: Path, eval_runs_dir: Path, current_run_id: str) -> str:
     dest = eval_runs_dir / baseline_id
     if dest.exists() or dest.is_symlink():
         raise BaselineError(f"baseline destination already exists: {dest}")
-    refuse_symlinks(run)
+    reject_symlinks(run)
     eval_runs_dir.mkdir(parents=True, exist_ok=True)
     shutil.copytree(run, dest, symlinks=True)
     return baseline_id
+
+
+def unstage(eval_runs_dir: Path, baseline_id: str) -> None:
+    """Remove the copy ``stage`` made, once the report has been written.
+
+    The runs directory is uploaded as the run's artifact; leaving the baseline in
+    it would put two runs in that artifact, which ``locate_run`` rejects as
+    ambiguous when the artifact is used as the next baseline.
+    """
+    dest = eval_runs_dir / baseline_id
+    if dest.is_symlink():
+        dest.unlink()
+    elif dest.is_dir():
+        shutil.rmtree(dest, ignore_errors=True)
