@@ -20,7 +20,8 @@ import shutil
 from pathlib import Path
 
 # The run-id rule the harness enforces (agent_eval.run_location.RUN_ID_PATTERN).
-RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
+# Leading alphanumeric: an id starting with "-" would read as an option downstream.
+RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 # A run directory is the one holding the run-level result and the judges' summary.
 # Per-case directories carry a run_result.json too, but never a summary.yaml.

@@ -96,8 +96,15 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "calls": [],
     }
 
-    def fake(python: str, harness: Path, overlay: Path, env: Mapping[str, str]) -> hr.ConfigProbe:
+    def fake(
+        python: str,
+        harness: Path,
+        overlay: Path,
+        env: Mapping[str, str],
+        stderr_log: Path | None = None,
+    ) -> hr.ConfigProbe:
         state["calls"].append(overlay)
+        state["stderr_log"] = stderr_log
         state["python"] = python
         state["overlay"] = yaml.safe_load(overlay.read_text())
         return hr.ConfigProbe(
@@ -111,6 +118,13 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
+HEALTHY_SUMMARY = """\
+judges:
+  feasibility: {value: 4.0, samples: 3, errors: 0}
+  architecture_score: {value: 3.5, samples: 3, errors: 0}
+"""
+
+
 class FakeHarness:
     """Records harness invocations and simulates their outcomes."""
 
@@ -122,14 +136,23 @@ class FakeHarness:
         execute_rc: int = 0,
         judges_rc: int = 0,
         report_rc: int = 0,
+        collect_rc: int = 0,
         write_cases: bool = True,
+        collect_writes_cases: bool = False,
+        summary: str = HEALTHY_SUMMARY,
+        workspace_stdout: str | None = None,
     ) -> None:
         self.runs_root = runs_root
+        self.workspace_dir = runs_root.parent / "workspace"
         self.workspace_rc = workspace_rc
         self.execute_rc = execute_rc
         self.judges_rc = judges_rc
         self.report_rc = report_rc
+        self.collect_rc = collect_rc
         self.write_cases = write_cases
+        self.collect_writes_cases = collect_writes_cases
+        self.summary = summary
+        self.workspace_stdout = workspace_stdout
         self.calls: list[list[str]] = []
         self.envs: list[dict[str, str]] = []
 
@@ -139,6 +162,12 @@ class FakeHarness:
             name = Path(cmd[1]).stem
             out.append(f"{name} {cmd[2]}" if name == "score" else name)
         return out
+
+    def _write_case_result(self, cmd: list[str]) -> None:
+        run_id = cmd[cmd.index("--run-id") + 1]
+        case = self.runs_root / "strat-creator-eval" / run_id / "cases" / "c1"
+        case.mkdir(parents=True, exist_ok=True)
+        (case / "run_result.json").write_text("{}")
 
     def find(self, name: str) -> list[str]:
         return next(c for c in self.calls if Path(c[1]).stem == name)
@@ -152,19 +181,26 @@ class FakeHarness:
         name = Path(cmd[1]).stem
         if name == "workspace":
             assert capture
-            return self.workspace_rc, json.dumps({"workspace": "/tmp/agent-eval/x"}) + "\n"
+            if self.workspace_stdout is not None:
+                return self.workspace_rc, self.workspace_stdout
+            self.workspace_dir.mkdir(parents=True, exist_ok=True)
+            return self.workspace_rc, json.dumps({"workspace": str(self.workspace_dir)}) + "\n"
         if name == "execute":
+            # Per-case results are written by execution; collection only gathers them.
+            if self.write_cases:
+                self._write_case_result(cmd)
             return self.execute_rc, ""
         if name == "collect":
-            if self.write_cases:
-                run_id = cmd[cmd.index("--run-id") + 1]
-                case = self.runs_root / "strat-creator-eval" / run_id / "cases" / "c1"
-                case.mkdir(parents=True, exist_ok=True)
-                (case / "run_result.json").write_text("{}")
-            return 0, ""
+            if self.collect_writes_cases:
+                self._write_case_result(cmd)
+            return self.collect_rc, ""
         if name == "score":
             return self.judges_rc, ""
         if name == "report":
+            run_id = cmd[cmd.index("--run-id") + 1]
+            run_dir = self.runs_root / "strat-creator-eval" / run_id
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "summary.yaml").write_text(self.summary)
             return self.report_rc, ""
         raise AssertionError(f"unexpected command {cmd}")
 
@@ -295,7 +331,7 @@ class TestSelection:
         assert hr.build_parser().parse_args([]).parallelism == hr.DEFAULT_PARALLELISM
         assert hr.build_parser().parse_args(["--parallelism", "3"]).parallelism == 3
 
-    @pytest.mark.parametrize("run_id", ["a/b", "..", "has space", ""])
+    @pytest.mark.parametrize("run_id", ["a/b", "..", "has space", "", "-rf", "-"])
     def test_unsafe_run_id_is_refused(self, run_id: str) -> None:
         with pytest.raises(hr.HostRunnerError):
             hr.validate_run_id(run_id)
@@ -347,7 +383,7 @@ class TestDatasetIntegrity:
         shipped = tmp_path / "copy" / hr.DEFAULT_DATASET_NAME
         shutil.copytree(dataset, shipped)
         (shipped / hr.MANIFEST_NAME).write_text("")
-        with pytest.raises(hr.HostRunnerError):
+        with pytest.raises(hr.HostRunnerError, match="requires a nonempty"):
             hr.inspect_dataset(shipped)
 
 
@@ -392,6 +428,30 @@ class TestValidationBeforeSpend:
             ]
         )
         assert rc == hr.VALIDATION_EXIT
+
+    def test_validate_only_fully_validates_the_baseline(
+        self, dataset: Path, tmp_path: Path
+    ) -> None:
+        artifact = tmp_path / "artifact"
+        for name in ("run-a", "run-b"):
+            run = artifact / "strat-creator-eval" / name
+            run.mkdir(parents=True)
+            (run / "run_result.json").write_text("{}")
+            (run / "summary.yaml").write_text("{}\n")
+        rc = hr.main(
+            ["--dataset", str(dataset), "--validate-only", "--baseline-run", str(artifact)]
+        )
+        assert rc == hr.VALIDATION_EXIT
+
+    def test_validate_only_accepts_a_locatable_baseline(
+        self, dataset: Path, tmp_path: Path
+    ) -> None:
+        run = tmp_path / "artifact" / "strat-creator-eval" / "run-a"
+        run.mkdir(parents=True)
+        (run / "run_result.json").write_text("{}")
+        (run / "summary.yaml").write_text("{}\n")
+        argv = ["--dataset", str(dataset), "--validate-only", "--baseline-run"]
+        assert hr.main([*argv, str(tmp_path / "artifact")]) == 0
 
     def test_running_requires_both_checkouts(self, dataset: Path) -> None:
         assert hr.main(["--dataset", str(dataset), "--quick-mode"]) == hr.VALIDATION_EXIT
@@ -517,6 +577,44 @@ class TestConfigProbe:
         assert result.eval_name == "stub-eval"
         assert result.runner_types == ("fullsend",)
         assert result.dataset_path == "/d"
+
+
+class TestProbeFailureOutput:
+    def _failing_python(self, tmp_path: Path) -> str:
+        script = tmp_path / "bin" / "fakepython"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nprintf '\\n::set-output name=x::pwned\\n' >&2\nexit 3\n")
+        script.chmod(0o755)
+        return str(script)
+
+    def test_probe_stderr_goes_to_a_file_not_the_error(self, tmp_path: Path) -> None:
+        overlay = tmp_path / "fullsend.yaml"
+        overlay.write_text("extends: nothing\n")
+        log = tmp_path / "runs" / "r1.config-probe-stderr.txt"
+        with pytest.raises(hr.HostRunnerError) as err:
+            hr.probe_config(
+                self._failing_python(tmp_path), tmp_path, overlay, os.environ, stderr_log=log
+            )
+        assert "::set-output" not in str(err.value)
+        assert "probe exit 3" in str(err.value)
+        assert "::set-output name=x::pwned" in log.read_text()
+
+    def test_probe_stderr_is_dropped_without_a_log_path(self, tmp_path: Path) -> None:
+        overlay = tmp_path / "fullsend.yaml"
+        overlay.write_text("extends: nothing\n")
+        with pytest.raises(hr.HostRunnerError) as err:
+            hr.probe_config(self._failing_python(tmp_path), tmp_path, overlay, os.environ)
+        assert "pwned" not in str(err.value)
+
+    def test_unstartable_interpreter_is_a_validation_error(self, tmp_path: Path) -> None:
+        overlay = tmp_path / "fullsend.yaml"
+        overlay.write_text("extends: nothing\n")
+        with pytest.raises(hr.HostRunnerError, match="cannot run the harness interpreter"):
+            hr.probe_config(str(tmp_path / "absent-python"), tmp_path, overlay, os.environ)
+
+    def test_error_lines_cannot_carry_workflow_commands(self) -> None:
+        assert "\n" not in hr.one_line("a\n::error::b\r\x1b[0m")
+        assert hr.one_line("plain text") == "plain text"
 
 
 # ── the fullsend profile ───────────────────────────────────────────────
@@ -678,8 +776,10 @@ class TestPipeline:
         workspace = fake.find("workspace")
         assert workspace[workspace.index("--cases") + 1 :] == ["RHAIRFE-9001-first"]
         execute = fake.find("execute")
-        assert execute[execute.index("--workspace") + 1] == "/tmp/agent-eval/x"
+        assert execute[execute.index("--workspace") + 1] == str(fake.workspace_dir)
         assert execute[execute.index("--parallelism") + 1] == "1"
+        judges = fake.find("score")
+        assert judges[judges.index("--parallelism") + 1] == "1"
         assert "--baseline" not in fake.find("report")
 
     def test_relative_python_is_anchored_to_the_invocation_directory(
@@ -707,9 +807,16 @@ class TestPipeline:
         assert probe["python"] == expected
         assert {cmd[0] for cmd in fake.calls} == {expected}
 
-    def test_bare_python_name_is_left_for_path_lookup(self) -> None:
-        assert hr.resolve_interpreter("python3") == "python3"
+    def test_bare_python_name_is_resolved_once_through_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+        assert hr.resolve_interpreter("python3") == "/usr/bin/python3"
         assert hr.resolve_interpreter("/venv/bin/python") == "/venv/bin/python"
+
+    def test_unfound_bare_python_name_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+        assert hr.resolve_interpreter("python3") == "python3"
 
     def test_full_dataset_passes_no_case_filter(
         self,
@@ -725,6 +832,21 @@ class TestPipeline:
         assert "--cases" not in fake.find("workspace")
         execute = fake.find("execute")
         assert execute[execute.index("--parallelism") + 1] == "3"
+
+    def test_judges_get_the_same_parallelism_as_execution(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        rc, fake, run_dir = _run(tmp_path, dataset, strat_creator, harness, "--parallelism", "2")
+        assert rc == 0
+        judges = fake.find("score")
+        assert judges[judges.index("--parallelism") + 1] == "2"
+        assert _provenance(run_dir)["judges_parallelism"] == "2"
 
     def test_threshold_fail_is_nonzero_but_only_after_the_report(
         self,
@@ -795,6 +917,116 @@ class TestPipeline:
         assert rc == 4
         assert "score judges" not in fake.names()
 
+    def test_collect_cannot_turn_an_empty_run_into_a_judged_one(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        rc, fake, run_dir = _run(
+            tmp_path,
+            dataset,
+            strat_creator,
+            harness,
+            "--quick-mode",
+            write_cases=False,
+            collect_writes_cases=True,
+        )
+        assert rc == hr.EMPTY_RUN_EXIT
+        assert fake.names() == ["workspace", "execute", "collect"]
+        assert _provenance(run_dir)["judged"] == "false"
+
+    def test_failed_collect_skips_judges_and_report(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        rc, fake, run_dir = _run(
+            tmp_path, dataset, strat_creator, harness, "--quick-mode", collect_rc=6
+        )
+        assert rc == 6
+        assert fake.names() == ["workspace", "execute", "collect"]
+        assert _provenance(run_dir)["judged"] == "false"
+
+    def test_failed_collect_keeps_the_first_failure_exit_code(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        rc, _, _ = _run(
+            tmp_path, dataset, strat_creator, harness, "--quick-mode", execute_rc=3, collect_rc=6
+        )
+        assert rc == 3
+
+    @pytest.mark.parametrize(
+        "stdout",
+        [
+            '{\n  "workspace": "WS"\n}\n',
+            'banner line\n{"workspace": "WS"}\n',
+            '{"workspace": "WS"}',
+        ],
+    )
+    def test_workspace_json_parsing_accepts_pretty_and_bannered_output(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        stdout: str,
+    ) -> None:
+        ws = tmp_path / "workspace"
+        ws.mkdir()
+        rc, fake, _ = _run(
+            tmp_path,
+            dataset,
+            strat_creator,
+            harness,
+            "--quick-mode",
+            workspace_stdout=stdout.replace("WS", str(ws)),
+        )
+        assert rc == 0
+        execute = fake.find("execute")
+        assert execute[execute.index("--workspace") + 1] == str(ws)
+
+    @pytest.mark.parametrize(
+        "stdout",
+        ['{"workspace": 7}', '{"workspace": "/nonexistent/dir"}', "not json", '["workspace"]', ""],
+    )
+    def test_unusable_workspace_output_stops_the_run_and_is_echoed(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        capsys: pytest.CaptureFixture[str],
+        stdout: str,
+    ) -> None:
+        rc, fake, _ = _run(
+            tmp_path, dataset, strat_creator, harness, "--quick-mode", workspace_stdout=stdout
+        )
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert fake.names() == ["workspace"]
+        assert "reported no usable workspace directory" in out
+        assert "exited 0" not in out
+        if stdout:
+            assert "workspace.py stdout:" in out
+
     def test_workspace_failure_stops_before_execution(
         self,
         tmp_path: Path,
@@ -822,6 +1054,137 @@ class TestPipeline:
     ) -> None:
         rc, _, _ = _run(tmp_path, dataset, strat_creator, harness, "--quick-mode", report_rc=5)
         assert rc == 5
+
+    def test_healthy_summary_records_no_judge_failures(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        rc, _, run_dir = _run(tmp_path, dataset, strat_creator, harness, "--quick-mode")
+        assert rc == 0
+        assert _provenance(run_dir)["judge_failures"] == "none"
+
+    @pytest.mark.parametrize(
+        ("summary", "expected"),
+        [
+            ("judges:\n  architecture_score: n/a\n", "judges.architecture_score"),
+            (
+                "judges:\n  architecture_score: {value: null, samples: 3, errors: 3}\n",
+                "judges.architecture_score",
+            ),
+            ("judges:\n  scope: {error: boom}\n", "judges.scope"),
+        ],
+    )
+    def test_silent_judge_failure_is_surfaced_after_a_green_run(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        capsys: pytest.CaptureFixture[str],
+        summary: str,
+        expected: str,
+    ) -> None:
+        rc, _, run_dir = _run(
+            tmp_path, dataset, strat_creator, harness, "--quick-mode", summary=summary
+        )
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert _provenance(run_dir)["judge_failures"] == expected
+        assert "NOTE: 1 judge result(s) have no verdict" in out
+        # Names come from a PR-controlled config; the log gets the count only.
+        assert expected not in out
+
+    def test_partially_errored_judge_is_not_flagged(self, tmp_path: Path) -> None:
+        summary = tmp_path / "summary.yaml"
+        summary.write_text("judges:\n  architecture_score: {value: 3.0, samples: 3, errors: 1}\n")
+        assert hr.find_silent_judge_failures(summary) == []
+
+    def test_missing_or_unreadable_summary_is_a_judge_failure(self, tmp_path: Path) -> None:
+        assert hr.find_silent_judge_failures(tmp_path / "summary.yaml") == ["summary.yaml: missing"]
+        bad = tmp_path / "bad.yaml"
+        bad.write_text("a: [unclosed\n")
+        assert hr.find_silent_judge_failures(bad) == ["summary.yaml: unreadable"]
+
+    def test_judge_failure_names_are_sanitized(self, tmp_path: Path) -> None:
+        summary = tmp_path / "summary.yaml"
+        summary.write_text('{"a\\n::error::x": "n/a"}\n')
+        (name,) = hr.find_silent_judge_failures(summary)
+        assert "\n" not in name and ":" not in name
+
+    def test_eval_name_that_is_not_one_path_segment_is_refused(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        real = hr.ConfigProbe
+
+        def evil_probe(*args: Any, **kwargs: Any) -> hr.ConfigProbe:
+            good = real("strat-creator-eval", ("fullsend",), tuple(probe["fullsend"]), "")
+            return real("../../escape", good.runner_types, good.fullsend, str(dataset.resolve()))
+
+        monkeypatch.setattr(hr, "probe_config", evil_probe)
+        rc, fake, _ = _run(tmp_path, dataset, strat_creator, harness, "--quick-mode")
+        assert rc == hr.VALIDATION_EXIT
+        assert fake.calls == []
+        assert not (tmp_path / "escape").exists()
+        assert "../../escape" not in capsys.readouterr().err
+
+    @pytest.mark.parametrize("name", ["..", ".", "a/b", "a\\b", "", "x\n", "a b"])
+    def test_validate_eval_name_refuses_unsafe_names(self, name: str) -> None:
+        with pytest.raises(hr.HostRunnerError):
+            hr.validate_eval_name(name)
+
+    def test_validate_eval_name_accepts_ordinary_names(self) -> None:
+        assert hr.validate_eval_name("strat-creator-eval") == "strat-creator-eval"
+        assert hr.validate_eval_name("v1.2_x") == "v1.2_x"
+
+    def test_fullsend_version_is_recorded_in_provenance(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        rc, _, run_dir = _run(
+            tmp_path,
+            dataset,
+            strat_creator,
+            harness,
+            "--quick-mode",
+            "--fullsend-version",
+            "fullsend 1.2.3\n::error::x",
+        )
+        assert rc == 0
+        version = _provenance(run_dir)["fullsend_version"]
+        assert version.startswith("fullsend 1.2.3")
+        assert "\n" not in version
+
+    def test_fullsend_version_defaults_to_unknown(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+    ) -> None:
+        _, _, run_dir = _run(tmp_path, dataset, strat_creator, harness, "--quick-mode")
+        assert _provenance(run_dir)["fullsend_version"] == "unknown"
 
     def test_baseline_is_staged_for_the_report_then_removed(
         self,
@@ -887,12 +1250,23 @@ class TestPipeline:
         monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-should-not-pass")
         monkeypatch.setenv("JIRA_TOKEN", "jira-should-not-pass")
         monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "vertex-project")
+        for key in (
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+            "ACTIONS_RUNTIME_TOKEN",
+            "ACTIONS_RUNTIME_URL",
+            "GITHUB_TOKEN",
+        ):
+            monkeypatch.setenv(key, "should-not-pass")
         rc, fake, _ = _run(tmp_path, dataset, strat_creator, harness, "--quick-mode")
         assert rc == 0
         for env in fake.envs:
             assert "ANTHROPIC_API_KEY" not in env
             assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
-            assert not any(k.startswith("JIRA_") for k in env)
+            assert not any(k.startswith(("JIRA_", "ACTIONS_ID_TOKEN_REQUEST_")) for k in env)
+            assert not any(k.startswith("ACTIONS_RUNTIME_") for k in env)
+            assert "GITHUB_TOKEN" not in env
+            assert str(harness.resolve()) == env["PYTHONPATH"].split(os.pathsep)[0]
             assert env["ANTHROPIC_VERTEX_PROJECT_ID"] == "vertex-project"
             assert env["AGENT_EVAL_RUNS_DIR"] == str((tmp_path / "runs").resolve())
 
@@ -929,8 +1303,26 @@ class TestPipeline:
         assert "models" not in profile
 
     def test_child_env_helper(self) -> None:
-        env = hr.child_env({"PATH": "/bin", "JIRA_USER": "u", "ANTHROPIC_API_KEY": "k"}, Path("/r"))
-        assert env == {"PATH": "/bin", "AGENT_EVAL_RUNS_DIR": "/r"}
+        env = hr.child_env(
+            {"PATH": "/bin", "JIRA_USER": "u", "ANTHROPIC_API_KEY": "k"}, Path("/r"), Path("/h")
+        )
+        assert env == {"PATH": "/bin", "AGENT_EVAL_RUNS_DIR": "/r", "PYTHONPATH": "/h"}
+
+    def test_child_env_puts_the_pinned_harness_ahead_of_an_inherited_path(self) -> None:
+        env = hr.child_env({"PYTHONPATH": "/site/other"}, Path("/r"), Path("/h"))
+        assert env["PYTHONPATH"] == f"/h{os.pathsep}/site/other"
+
+    def test_child_env_scrubs_actions_token_minting_variables(self) -> None:
+        base = {
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "u",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t",
+            "ACTIONS_RUNTIME_TOKEN": "t",
+            "GITHUB_TOKEN": "t",
+            "GITHUB_RUN_ID": "1",
+        }
+        env = hr.child_env(base, Path("/r"), Path("/h"))
+        assert "GITHUB_RUN_ID" in env
+        assert not {k for k in env if k.startswith(("ACTIONS_", "GITHUB_TOKEN"))}
 
     def test_has_case_results_ignores_symlinks(self, tmp_path: Path) -> None:
         case = tmp_path / "cases" / "c1"

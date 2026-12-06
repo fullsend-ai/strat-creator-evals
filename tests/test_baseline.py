@@ -79,8 +79,9 @@ class TestStage:
         with pytest.raises(baseline.BaselineError, match="already exists"):
             baseline.stage(run, runs, "public-v1-200-1")
 
-    def test_stage_refuses_an_unsafe_run_id(self, tmp_path: Path) -> None:
-        run = tmp_path / "bad id"
+    @pytest.mark.parametrize("name", ["bad id", "-rf"])
+    def test_stage_refuses_an_unsafe_run_id(self, tmp_path: Path, name: str) -> None:
+        run = tmp_path / name
         run.mkdir()
         with pytest.raises(baseline.BaselineError, match="does not match"):
             baseline.stage(run, tmp_path / "runs", "public-v1-200-1")

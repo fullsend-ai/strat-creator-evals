@@ -41,10 +41,17 @@ What it adds around them:
 - **Failure semantics.** A threshold FAIL from ``score.py judges`` is a nonzero
   exit, returned only after the report is written (the workflow's upload step runs
   ``if: always()``). A failed execution is still collected, judged and reported. A
-  run with no per-case ``run_result.json`` is collected for diagnostics and never
-  judged. An existing run-id directory is refused.
+  run with no per-case ``run_result.json`` (decided before collection, from what
+  execution wrote) is collected for diagnostics and never judged; neither is a run
+  whose collection failed. A judge that left ``n/a`` or errored on every sample
+  after a green run is reported loudly and recorded in provenance. An existing
+  run-id directory is refused.
 - **Provenance.** ``provenance.txt`` in the run directory records the strat-creator
-  SHA, the harness SHA, the dataset version and manifest digest, and the run URL.
+  SHA, the harness SHA, the dataset version and manifest digest, the run URL, the
+  fullsend version and the judge parallelism.
+- **PR-controlled text stays out of the job log.** The config probe's stderr goes
+  to a file next to the runs, the eval name is validated as one path segment and
+  never echoed, and error lines have control characters escaped.
 """
 
 from __future__ import annotations
@@ -82,7 +89,12 @@ DEFAULT_DATASET_RELPATH = Path("dataset") / DEFAULT_DATASET_NAME
 HARNESS_SCRIPTS = Path("skills") / "eval-run" / "scripts"
 _REQUIRED_SCRIPTS = ("workspace.py", "execute.py", "collect.py", "score.py", "report.py")
 
-RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
+# A leading alphanumeric: an id starting with "-" would read as an option downstream.
+RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Same character set as the legacy lane's runner._VALID_EVAL_NAME_RE, which is not
+# imported: runner.py pulls in agentic_ci, absent from the public lane's host.
+# fullmatch, so a trailing newline does not slip through a "$".
+_EVAL_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 MANIFEST_NAME = "MANIFEST.sha256"
 PROVENANCE_NAME = "provenance.txt"
 PROFILE_COPY_NAME = "fullsend-profile.yaml"
@@ -96,8 +108,11 @@ EMPTY_RUN_EXIT = 1
 # to Vertex only (host judges via ANTHROPIC_VERTEX_PROJECT_ID + the WIF
 # credentials file, sandboxes via fullsend), and the suite runs --dry-run, so
 # nothing may talk to Jira.
-_SCRUBBED_ENV_KEYS = frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"})
-_SCRUBBED_ENV_PREFIXES = ("JIRA_",)
+#
+# The Actions token-minting variables go too: under ``id-token: write`` any
+# PR-controlled code running on the host could otherwise mint OIDC tokens.
+_SCRUBBED_ENV_KEYS = frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN"})
+_SCRUBBED_ENV_PREFIXES = ("JIRA_", "ACTIONS_ID_TOKEN_REQUEST_", "ACTIONS_RUNTIME_")
 _NEUTRALIZED_JIRA_ENV = {"JIRA_SERVER": "", "JIRA_USER": "", "JIRA_TOKEN": ""}
 
 
@@ -183,16 +198,18 @@ def inspect_dataset(path: Path) -> DatasetInfo:
     if not cases:
         raise HostRunnerError(f"dataset has no case directories: {dataset}")
     manifest = dataset / MANIFEST_NAME
-    digest = None
-    if manifest.is_file():
-        _verify_manifest(dataset, manifest)
-        digest = _sha256(manifest)
+    # Checked before the manifest is verified: an emptied manifest would otherwise
+    # fail there as "files not covered" and hide the actual cause.
     if dataset.name == DEFAULT_DATASET_NAME and (
         not manifest.is_file() or manifest.stat().st_size == 0
     ):
         raise HostRunnerError(
             f"{dataset.name} requires a nonempty {MANIFEST_NAME} to verify its contents"
         )
+    digest = None
+    if manifest.is_file():
+        _verify_manifest(dataset, manifest)
+        digest = _sha256(manifest)
     return DatasetInfo(path=dataset, version=dataset.name, manifest_sha256=digest, cases=cases)
 
 
@@ -235,6 +252,21 @@ def validate_run_id(run_id: str) -> str:
     if not RUN_ID_RE.fullmatch(run_id) or run_id in (".", ".."):
         raise HostRunnerError(f"run id {run_id!r} does not match {RUN_ID_RE.pattern}")
     return run_id
+
+
+def validate_eval_name(name: str) -> str:
+    """The config's eval name becomes a directory under the runs root; keep it one segment."""
+    if not _EVAL_NAME_RE.fullmatch(name) or name in (".", ".."):
+        raise HostRunnerError(f"the eval config's name does not match {_EVAL_NAME_RE.pattern}")
+    return name
+
+
+def one_line(text: str) -> str:
+    """Escape control characters, so text from a PR-controlled config stays on one log line.
+
+    The Actions log parses ``::command::`` at the start of a line; no newline, no command.
+    """
+    return re.sub(r"[\x00-\x1f\x7f]", lambda m: repr(m.group())[1:-1], text)
 
 
 def default_run_id(dataset_version: str, env: Mapping[str, str]) -> str:
@@ -394,7 +426,7 @@ def write_overlay(
         base, source, synthesize = base_config, "synthesized", True
     # `extends:` must be relative to the overlay file (the harness rejects an
     # absolute one), so reach the checkout from the temp dir with a relative path.
-    extends = os.path.relpath(base, dest_dir)
+    extends = os.path.relpath(base, Path(dest_dir).resolve())
     overlay = build_overlay(
         extends=extends, dataset=dataset, agent=agent, synthesize_runner=synthesize
     )
@@ -444,17 +476,31 @@ def resolve_interpreter(python: str) -> str:
     Every harness step runs from a different directory (the probe from a temp
     dir, the pipeline from the strat-creator checkout), so a relative path such
     as ``.venv/bin/python`` would resolve against the wrong one. A bare name is
-    left for PATH lookup. ``abspath`` rather than ``resolve``: a venv interpreter
+    resolved once through PATH (and left as given when it is not found).
+    ``abspath`` rather than ``resolve``: a venv interpreter
     is a symlink and must keep its own path to find its site-packages.
     """
     separators = [sep for sep in (os.sep, os.altsep) if sep]
     if any(sep in python for sep in separators):
         return os.path.abspath(python)
-    return python
+    # Resolved once here: each step would otherwise repeat the lookup from its own
+    # working directory and environment.
+    found = shutil.which(python)
+    return os.path.abspath(found) if found else python
 
 
-def probe_config(python: str, harness: Path, overlay: Path, env: Mapping[str, str]) -> ConfigProbe:
+def probe_config(
+    python: str,
+    harness: Path,
+    overlay: Path,
+    env: Mapping[str, str],
+    stderr_log: Path | None = None,
+) -> ConfigProbe:
     """Load the merged config with the pinned harness and report on it.
+
+    The probe's stderr is arbitrary PR-controlled text, and the error reaches the
+    Actions log (which parses ``::`` workflow commands), so it is never put in the
+    error: with ``stderr_log`` it is written there instead, for the artifact.
 
     The strat-creator checkout is PR-controlled, so nothing in it may reach the
     probe's import path: the interpreter runs in isolated mode (``-I``: no current
@@ -463,17 +509,27 @@ def probe_config(python: str, harness: Path, overlay: Path, env: Mapping[str, st
     the verified harness checkout.
     """
     probe_env = {k: v for k, v in env.items() if k != "PYTHONPATH"}
-    result = subprocess.run(
-        [python, "-I", "-c", _PROBE_SOURCE, str(overlay), str(harness.resolve())],
-        cwd=overlay.parent,
-        env=probe_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
+    try:
+        result = subprocess.run(
+            [python, "-I", "-c", _PROBE_SOURCE, str(overlay), str(harness.resolve())],
+            cwd=overlay.parent,
+            env=probe_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
         raise HostRunnerError(
-            f"the harness rejected the eval config:\n{result.stderr.strip()[-4000:]}"
+            f"cannot run the harness interpreter {python}: {exc.strerror}"
+        ) from None
+    if result.returncode != 0:
+        where = ""
+        if stderr_log is not None:
+            stderr_log.parent.mkdir(parents=True, exist_ok=True)
+            stderr_log.write_text(result.stderr.strip()[-4000:] + "\n")
+            where = f"; its stderr is in {stderr_log}"
+        raise HostRunnerError(
+            f"the harness rejected the eval config (probe exit {result.returncode}){where}"
         )
     try:
         data = json.loads(result.stdout.strip().splitlines()[-1])
@@ -484,7 +540,7 @@ def probe_config(python: str, harness: Path, overlay: Path, env: Mapping[str, st
             dataset_path=str(data["dataset_path"]),
         )
     except (IndexError, KeyError, TypeError, ValueError) as exc:
-        raise HostRunnerError(f"unreadable config probe output: {exc}") from None
+        raise HostRunnerError(f"unreadable config probe output ({type(exc).__name__})") from None
 
 
 def registered_fullsend_agents(fullsend_dir: Path) -> set[str]:
@@ -547,14 +603,23 @@ def check_fullsend_runners(runner_types: Sequence[str]) -> None:
         )
 
 
-def child_env(base: Mapping[str, str], runs_root: Path) -> dict[str, str]:
-    """The environment for harness subprocesses: credentials scrubbed, runs dir set."""
+def child_env(base: Mapping[str, str], runs_root: Path, harness: Path) -> dict[str, str]:
+    """The environment for harness subprocesses.
+
+    Credentials scrubbed, runs dir set, and the verified harness checkout first on
+    ``PYTHONPATH`` — so the steps import the ``agent_eval`` that ``check_harness``
+    pinned, not one that happens to be installed in the interpreter's environment.
+    """
     env = {
         k: v
         for k, v in base.items()
         if k not in _SCRUBBED_ENV_KEYS and not k.startswith(_SCRUBBED_ENV_PREFIXES)
     }
     env["AGENT_EVAL_RUNS_DIR"] = str(runs_root)
+    inherited = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{harness.resolve()}{os.pathsep}{inherited}" if inherited else str(harness.resolve())
+    )
     return env
 
 
@@ -575,12 +640,17 @@ def run_command(
 ) -> tuple[int, str]:
     """Run one harness step; stream its output unless ``capture`` (stdout only)."""
     print(f"+ {shlex.join(cmd)}", flush=True)
-    if capture:
-        result = subprocess.run(
-            list(cmd), cwd=cwd, env=dict(env), stdout=subprocess.PIPE, text=True, check=False
-        )
-        return result.returncode, result.stdout or ""
-    return subprocess.run(list(cmd), cwd=cwd, env=dict(env), check=False).returncode, ""
+    try:
+        if capture:
+            result = subprocess.run(
+                list(cmd), cwd=cwd, env=dict(env), stdout=subprocess.PIPE, text=True, check=False
+            )
+            return result.returncode, result.stdout or ""
+        return subprocess.run(list(cmd), cwd=cwd, env=dict(env), check=False).returncode, ""
+    except OSError as exc:
+        # An interpreter that cannot start is a failed step, not a traceback.
+        print(f"ERROR: cannot start the step: {exc.strerror}", file=sys.stderr, flush=True)
+        return 127, ""
 
 
 @dataclass
@@ -603,6 +673,7 @@ class PipelineResult:
     judged: bool
     steps: dict[str, int] = field(default_factory=dict)
     note: str = ""
+    judge_failures: list[str] = field(default_factory=list)
 
 
 def has_case_results(run_dir: Path) -> bool:
@@ -619,6 +690,73 @@ def has_case_results(run_dir: Path) -> bool:
 
 def _first_failure(*codes: int) -> int:
     return next((c for c in codes if c != 0), 0)
+
+
+def parse_workspace(stdout: str) -> str | None:
+    """The workspace directory ``workspace.py --json`` reported, or None if unusable.
+
+    The whole output is tried first (the harness may pretty-print), then its last
+    line (a banner may precede the JSON). It must be an existing directory: the
+    value goes straight into the next steps' argv.
+    """
+    text = stdout.strip()
+    lines = text.splitlines()
+    for candidate in (text, lines[-1] if len(lines) > 1 else ""):
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        workspace = data.get("workspace") if isinstance(data, dict) else None
+        if isinstance(workspace, str) and workspace and Path(workspace).is_dir():
+            return workspace
+    return None
+
+
+_MAX_REPORTED_FAILURES = 50
+
+
+def find_silent_judge_failures(summary: Path) -> list[str]:
+    """Judges that produced no verdict although the scoring step succeeded.
+
+    The 2026-08-11 failure mode: an agent judge erroring on every sample (zero turns,
+    zero cost) leaves ``n/a`` in ``summary.yaml`` while every step exits zero. Flags
+    any value of ``n/a``, any mapping carrying a truthy ``error``, and any mapping
+    whose ``errors`` count reaches its ``samples`` count. The summary's schema is
+    not pinned here, so this is a heuristic over the whole document; names come
+    from a PR-controlled config and are reduced to ``[A-Za-z0-9._-]``.
+    """
+    if summary.is_symlink() or not summary.is_file():
+        return ["summary.yaml: missing"]
+    try:
+        data = yaml.safe_load(summary.read_text())
+    except (OSError, yaml.YAMLError):
+        return ["summary.yaml: unreadable"]
+    found: list[str] = []
+
+    def walk(node: object, path: str) -> None:
+        if len(found) >= _MAX_REPORTED_FAILURES:
+            return
+        label = re.sub(r"[^A-Za-z0-9._-]", "_", path)[:200] or "summary"
+        if isinstance(node, Mapping):
+            samples, errors = node.get("samples"), node.get("errors")
+            if node.get("error") or (
+                isinstance(samples, int)
+                and isinstance(errors, int)
+                and not isinstance(samples, bool)
+                and samples > 0
+                and errors >= samples
+            ):
+                found.append(label)
+            for key, value in node.items():
+                walk(value, f"{path}.{key}" if path else str(key))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                walk(value, f"{path}[{index}]")
+        elif isinstance(node, str) and node.strip().lower() == "n/a":
+            found.append(label)
+
+    walk(data, "")
+    return found
 
 
 def run_pipeline(plan: Plan, run_cmd: CommandRunner = run_command) -> PipelineResult:
@@ -640,18 +778,20 @@ def run_pipeline(plan: Plan, run_cmd: CommandRunner = run_command) -> PipelineRe
     if plan.selection.mode != "full":
         ws_args += ["--cases", *plan.selection.cases]
     steps["workspace"], out = step("workspace", ws_args, capture=True)
-    workspace = None
-    if steps["workspace"] == 0:
-        try:
-            workspace = json.loads(out.strip().splitlines()[-1])["workspace"]
-        except (IndexError, KeyError, TypeError, ValueError):
-            workspace = None
+    workspace = parse_workspace(out) if steps["workspace"] == 0 else None
     if not workspace:
+        if out.strip():
+            print(f"workspace.py stdout: {one_line(out.strip()[-2000:])}", flush=True)
+        reason = (
+            f"workspace.py exited {steps['workspace']}"
+            if steps["workspace"]
+            else "workspace.py reported no usable workspace directory"
+        )
         return PipelineResult(
             exit_code=steps["workspace"] or 1,
             judged=False,
             steps=steps,
-            note="workspace.py failed; nothing ran",
+            note=f"{reason}; nothing ran",
         )
 
     # No --skill: execution.steps in the config drives the per-step targets.
@@ -668,22 +808,43 @@ def run_pipeline(plan: Plan, run_cmd: CommandRunner = run_command) -> PipelineRe
             str(plan.parallelism),
         ],
     )
+    # Whether the run is empty is decided from what *execution* wrote, before
+    # collection: a collector that writes result files must not be able to turn an
+    # empty run into a judged one.
+    empty = not has_case_results(plan.run_dir)
     # Collect even after a failed execution: partial runs are still judged, and
     # an empty one is still worth its diagnostics.
     steps["collect"], _ = step(
         "collect", ["--config", cfg, "--workspace", workspace, "--run-id", run_id]
     )
-    if not has_case_results(plan.run_dir):
+    if empty:
         return PipelineResult(
             exit_code=_first_failure(steps["execute"], steps["collect"]) or EMPTY_RUN_EXIT,
             judged=False,
             steps=steps,
             note="no case wrote run_result.json; collected for diagnostics, not judged",
         )
+    if steps["collect"]:
+        return PipelineResult(
+            exit_code=_first_failure(steps["execute"], steps["collect"]),
+            judged=False,
+            steps=steps,
+            note="collect failed; its results are incomplete, so the run was not judged",
+        )
 
     print("--- score (judges) ---", flush=True)
     steps["judges"], _ = run_cmd(
-        [py, str(scripts / "score.py"), "judges", "--run-id", run_id, "--config", cfg],
+        [
+            py,
+            str(scripts / "score.py"),
+            "judges",
+            "--run-id",
+            run_id,
+            "--config",
+            cfg,
+            "--parallelism",
+            str(plan.parallelism),
+        ],
         cwd=plan.strat_creator,
         env=plan.env,
         capture=False,
@@ -692,13 +853,27 @@ def run_pipeline(plan: Plan, run_cmd: CommandRunner = run_command) -> PipelineRe
     if plan.baseline_id:
         report_args += ["--baseline", plan.baseline_id]
     steps["report"], _ = step("report", report_args)
+    # Judge failures that left every step green are only visible in the summary.
+    failures = (
+        find_silent_judge_failures(plan.run_dir / "summary.yaml") if steps["report"] == 0 else []
+    )
+    notes = []
+    if steps["judges"]:
+        notes.append("threshold FAIL or judge error")
+    if failures:
+        notes.append(
+            f"{len(failures)} judge result(s) have no verdict (n/a or errored on every "
+            f"sample); see judge_failures in {PROVENANCE_NAME} — a green run is not a "
+            "healthy one"
+        )
     return PipelineResult(
         exit_code=_first_failure(
             steps["execute"], steps["collect"], steps["judges"], steps["report"]
         ),
         judged=True,
         steps=steps,
-        note="threshold FAIL or judge error" if steps["judges"] else "",
+        note="; ".join(notes),
+        judge_failures=failures,
     )
 
 
@@ -786,6 +961,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--run-url", default=None, help="URL recorded in provenance.txt")
     parser.add_argument(
+        "--fullsend-version",
+        default=None,
+        help="fullsend version recorded in provenance.txt (the workflow passes "
+        "$(fullsend --version))",
+    )
+    parser.add_argument(
         "--expected-harness-sha", default=PINNED_HARNESS_SHA, help=argparse.SUPPRESS
     )
     parser.add_argument(
@@ -802,7 +983,7 @@ def main(argv: Sequence[str] | None = None, *, run_cmd: CommandRunner = run_comm
     try:
         return _main(args, env, run_cmd)
     except (HostRunnerError, baseline_mod.BaselineError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        print(f"ERROR: {one_line(str(exc))}", file=sys.stderr, flush=True)
         return VALIDATION_EXIT
 
 
@@ -812,8 +993,8 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
     dataset = inspect_dataset(args.dataset or default_dataset())
     selection = resolve_selection(dataset.cases, quick_mode=args.quick_mode, cases=args.cases)
     run_id = validate_run_id(args.run_id or default_run_id(dataset.version, env))
-    if args.baseline_run is not None and not args.baseline_run.is_dir():
-        raise HostRunnerError(f"baseline directory not found: {args.baseline_run}")
+    # Fully validated here (missing, ambiguous, symlinked), not after the checkouts.
+    located = baseline_mod.locate_run(args.baseline_run) if args.baseline_run else None
     print(
         f"Selection: {selection.mode}, {len(selection.cases)} of {len(dataset.cases)} "
         f"case(s) from {dataset.version}; run id {run_id}",
@@ -839,7 +1020,7 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
         or strat_creator / "eval" / "runs"
     )
     runs_root = runs_root.resolve()
-    harness_env = child_env(env, runs_root)
+    harness_env = child_env(env, runs_root, args.harness)
     python = resolve_interpreter(args.python)
 
     with tempfile.TemporaryDirectory(prefix="strat-creator-eval-profile-") as tmp:
@@ -847,28 +1028,34 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
         overlay, profile_source = write_overlay(
             strat_creator, base_config, dataset.path, args.fullsend_agent, Path(tmp)
         )
-        probe = probe_config(python, args.harness, overlay, harness_env)
+        probe = probe_config(
+            python,
+            args.harness,
+            overlay,
+            harness_env,
+            stderr_log=runs_root / f"{run_id}.config-probe-stderr.txt",
+        )
         if Path(probe.dataset_path).resolve() != dataset.path:
+            # The configured path is PR-controlled text; do not echo it.
             raise HostRunnerError(
-                f"the merged config reads its dataset from {probe.dataset_path}, not {dataset.path}"
+                f"the merged config does not read its dataset from {dataset.path}"
             )
         check_fullsend_runners(probe.runner_types)
         check_fullsend_agents(strat_creator, probe.fullsend)
         parallelism = effective_parallelism(args.parallelism, len(selection.cases))
 
         # 4. Run directory and baseline — the last checks before spend.
-        eval_runs_dir = runs_root / probe.eval_name
+        eval_runs_dir = runs_root / validate_eval_name(probe.eval_name)
         run_dir = eval_runs_dir / run_id
         ensure_new_run_dir(run_dir)
         baseline_id = None
-        if args.baseline_run is not None:
-            located = baseline_mod.locate_run(args.baseline_run)
+        if located is not None:
             baseline_id = baseline_mod.stage(located, eval_runs_dir, run_id)
             print(f"Baseline: {baseline_id} (from {located})", flush=True)
 
         print(
-            f"Running {probe.eval_name} with {profile_source} fullsend profile, "
-            f"parallelism {parallelism}; results under {run_dir}",
+            f"Running {run_id} with {profile_source} fullsend profile, "
+            f"parallelism {parallelism}; results under {runs_root}",
             flush=True,
         )
         plan = Plan(
@@ -910,8 +1097,11 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
                     "cases": " ".join(selection.cases),
                     "parallelism_requested": args.parallelism,
                     "parallelism_effective": parallelism,
+                    "judges_parallelism": parallelism,
+                    "fullsend_version": one_line(args.fullsend_version or "unknown"),
                     "baseline_run": baseline_id or "none",
                     "judged": str(result.judged).lower(),
+                    "judge_failures": " ".join(result.judge_failures) or "none",
                     "steps": " ".join(f"{k}={v}" for k, v in result.steps.items()),
                     "exit_code": result.exit_code,
                 },
