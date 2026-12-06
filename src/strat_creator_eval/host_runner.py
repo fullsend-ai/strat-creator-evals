@@ -438,6 +438,21 @@ print(json.dumps({
 """
 
 
+def resolve_interpreter(python: str) -> str:
+    """Anchor a path-like interpreter to the invocation directory.
+
+    Every harness step runs from a different directory (the probe from a temp
+    dir, the pipeline from the strat-creator checkout), so a relative path such
+    as ``.venv/bin/python`` would resolve against the wrong one. A bare name is
+    left for PATH lookup. ``abspath`` rather than ``resolve``: a venv interpreter
+    is a symlink and must keep its own path to find its site-packages.
+    """
+    separators = {os.sep, os.altsep} - {None}
+    if any(sep in python for sep in separators):
+        return os.path.abspath(python)
+    return python
+
+
 def probe_config(python: str, harness: Path, overlay: Path, env: Mapping[str, str]) -> ConfigProbe:
     """Load the merged config with the pinned harness and report on it.
 
@@ -825,13 +840,14 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
     )
     runs_root = runs_root.resolve()
     harness_env = child_env(env, runs_root)
+    python = resolve_interpreter(args.python)
 
     with tempfile.TemporaryDirectory(prefix="strat-creator-eval-profile-") as tmp:
         # 3. Config: overlay, then let the pinned harness load the merged result.
         overlay, profile_source = write_overlay(
             strat_creator, base_config, dataset.path, args.fullsend_agent, Path(tmp)
         )
-        probe = probe_config(args.python, args.harness, overlay, harness_env)
+        probe = probe_config(python, args.harness, overlay, harness_env)
         if Path(probe.dataset_path).resolve() != dataset.path:
             raise HostRunnerError(
                 f"the merged config reads its dataset from {probe.dataset_path}, not {dataset.path}"
@@ -856,7 +872,7 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
             flush=True,
         )
         plan = Plan(
-            python=args.python,
+            python=python,
             scripts=scripts,
             strat_creator=strat_creator,
             overlay=overlay,

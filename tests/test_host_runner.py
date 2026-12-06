@@ -98,6 +98,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def fake(python: str, harness: Path, overlay: Path, env: Mapping[str, str]) -> hr.ConfigProbe:
         state["calls"].append(overlay)
+        state["python"] = python
         state["overlay"] = yaml.safe_load(overlay.read_text())
         return hr.ConfigProbe(
             eval_name="strat-creator-eval",
@@ -680,6 +681,35 @@ class TestPipeline:
         assert execute[execute.index("--workspace") + 1] == "/tmp/agent-eval/x"
         assert execute[execute.index("--parallelism") + 1] == "1"
         assert "--baseline" not in fake.find("report")
+
+    def test_relative_python_is_anchored_to_the_invocation_directory(
+        self,
+        tmp_path: Path,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        expected = str(tmp_path / ".venv" / "bin" / "python")
+        rc, fake, _ = _run(
+            tmp_path,
+            dataset,
+            strat_creator,
+            harness,
+            "--quick-mode",
+            "--python",
+            ".venv/bin/python",
+        )
+        assert rc == 0
+        assert probe["python"] == expected
+        assert {cmd[0] for cmd in fake.calls} == {expected}
+
+    def test_bare_python_name_is_left_for_path_lookup(self) -> None:
+        assert hr.resolve_interpreter("python3") == "python3"
+        assert hr.resolve_interpreter("/venv/bin/python") == "/venv/bin/python"
 
     def test_full_dataset_passes_no_case_filter(
         self,
