@@ -9,15 +9,18 @@ fails here before it reaches a paid dispatch.
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from strat_creator_eval.host_runner import PINNED_HARNESS_SHA
+
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 EVAL = WORKFLOWS / "eval.yml"
 CHECKS = WORKFLOWS / "checks.yml"
-HARNESS_SHA = "945cf608bfafcf29913a2d5f87d05e79b90f114c"  # v1.70.0
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -92,7 +95,8 @@ class TestEvalWorkflowShape:
         assert "--model" not in text
 
     def test_harness_pinned_to_the_runner_sha(self) -> None:
-        assert HARNESS_SHA in EVAL.read_text(encoding="utf-8")
+        # The workflow's literal must equal the runner's canonical pin.
+        assert PINNED_HARNESS_SHA in EVAL.read_text(encoding="utf-8")
 
     def test_selection_validation_precedes_credential_steps(self) -> None:
         job = _job(_load(EVAL))
@@ -104,6 +108,22 @@ class TestEvalWorkflowShape:
         # Syntax check, the runner's --validate-only gate, and the (mutable,
         # main-tracked) fullsend install all precede the credential export.
         assert validate < selection < install < auth
+
+    def test_quick_mode_is_exported_to_input_validation(self) -> None:
+        job = _job(_load(EVAL))
+        validate = [s for s in job["steps"] if s.get("name") == "Validate inputs"][0]
+        assert validate["env"]["QUICK_MODE"] == "${{ inputs.quick_mode }}"
+
+    def test_selectors_are_mutually_exclusive(self) -> None:
+        texts = _step_texts(_job(_load(EVAL)))
+        assert "quick_mode and full_suite are mutually exclusive" in texts
+        assert "quick_mode and cases are mutually exclusive" in texts
+        assert "full_suite and cases are mutually exclusive" in texts
+
+    def test_rejected_case_identifier_is_not_interpolated(self) -> None:
+        texts = _step_texts(_job(_load(EVAL)))
+        assert "::error::invalid case identifier: $case" not in texts
+        assert "::error::invalid case identifier in the cases input" in texts
 
     def test_full_suite_is_not_the_silent_default(self) -> None:
         # epic's contract: one of quick_mode / cases / full_suite is required;
@@ -126,6 +146,67 @@ class TestEvalWorkflowShape:
         # Fullsend version recorded in provenance.
         assert "--fullsend-version" in texts
 
+    def test_selector_contract_behavior(self) -> None:
+        # Execute the actual Validate inputs script under bash across the
+        # input matrix: message-presence tests alone would stay green if the
+        # conditions around them were inverted or reordered.
+        import os
+
+        job = _job(_load(EVAL))
+        script = [s for s in job["steps"] if s.get("name") == "Validate inputs"][0]["run"]
+        base = {
+            "REVISION": "main",
+            "PR": "",
+            "CASES": "",
+            "QUICK_MODE": "false",
+            "FULL_SUITE": "false",
+            "PARALLELISM": "12",
+            "BASELINE": "",
+        }
+        cases = [
+            ({"QUICK_MODE": "true"}, 0, None),
+            ({"CASES": "RHAIRFE-9001-x, RHAIRFE-9002-y"}, 0, None),
+            ({"FULL_SUITE": "true"}, 0, None),
+            ({}, 1, "select quick_mode, full_suite, or at least one case"),
+            (
+                {"QUICK_MODE": "true", "FULL_SUITE": "true"},
+                1,
+                "quick_mode and full_suite are mutually exclusive",
+            ),
+            (
+                {"QUICK_MODE": "true", "CASES": "RHAIRFE-9001-x"},
+                1,
+                "quick_mode and cases are mutually exclusive",
+            ),
+            (
+                {"FULL_SUITE": "true", "CASES": "RHAIRFE-9001-x"},
+                1,
+                "full_suite and cases are mutually exclusive",
+            ),
+            (
+                {"QUICK_MODE": "true", "FULL_SUITE": "true", "CASES": "case-one"},
+                1,
+                "quick_mode and full_suite are mutually exclusive",
+            ),
+            ({"CASES": "bad!name"}, 1, "invalid case identifier in the cases input"),
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as fh:
+            fh.write(script)
+            path = fh.name
+        try:
+            for overrides, expected_rc, expected_msg in cases:
+                env = dict(os.environ)
+                env.update(base)
+                env.update(overrides)
+                proc = subprocess.run(["bash", path], env=env, capture_output=True, text=True)
+                assert proc.returncode == expected_rc, (overrides, proc.returncode, proc.stderr)
+                if expected_msg:
+                    assert expected_msg in proc.stdout, (overrides, proc.stdout)
+        finally:
+            import os as _os
+
+            _os.unlink(path)
+
 
 class TestChecksWorkflowShape:
     def test_push_and_pr_only(self) -> None:
@@ -142,3 +223,32 @@ class TestChecksWorkflowShape:
         assert "uv sync --locked" in texts
         assert "make lint" in texts
         assert "make test" in texts
+
+    def test_selector_env_reaches_every_step(self) -> None:
+        # An env-block regression in a later step would let a quick dispatch
+        # silently fall through to the full paid dataset (the runner defaults
+        # to mode "full" when no selector argument is passed), so all three
+        # consuming steps must export the selector inputs.
+        job = _job(_load(EVAL))
+        expected = {
+            "QUICK_MODE": "${{ inputs.quick_mode }}",
+            "CASES": "${{ inputs.cases }}",
+            "FULL_SUITE": "${{ inputs.full_suite }}",
+        }
+        for name in ("Validate inputs", "Validate selection", "Run evaluation"):
+            step = [s for s in job["steps"] if s.get("name") == name][0]
+            for key, value in expected.items():
+                assert step["env"].get(key) == value, f"{name} env {key}"
+
+    def test_cases_parsing_is_identical_across_steps(self) -> None:
+        # The three steps re-derive the case list from raw inputs; drift
+        # between the parsers would decouple validation's count from the
+        # actually-run selection. Pin them byte-identical.
+        job = _job(_load(EVAL))
+        snippets = set()
+        for name in ("Validate inputs", "Validate selection", "Run evaluation"):
+            text = [s for s in job["steps"] if s.get("name") == name][0]["run"]
+            marker = "printf '%s\\n' \"$CASES\" | tr -s ',[:space:]' '\\n'"
+            assert marker in text, f"{name} lost the canonical cases parser"
+            snippets.add(marker)
+        assert len(snippets) == 1

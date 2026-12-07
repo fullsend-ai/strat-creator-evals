@@ -30,7 +30,7 @@ on:
         default: false
         type: boolean
       cases:
-        description: "Comma- or space-separated case directory names (empty = full dataset)"
+        description: "Comma- or space-separated case directory names (used only when quick_mode and full_suite are unset)"
         required: false
         default: ""
         type: string
@@ -80,11 +80,12 @@ jobs:
           REVISION: ${{ inputs.revision }}
           PR: ${{ inputs.pr }}
           CASES: ${{ inputs.cases }}
+          QUICK_MODE: ${{ inputs.quick_mode }}
           FULL_SUITE: ${{ inputs.full_suite }}
           PARALLELISM: ${{ inputs.parallelism }}
           BASELINE: ${{ inputs.baseline }}
         run: |
-          set -euo pipefail
+          set -euof pipefail
           if [[ -n "${PR:-}" ]]; then
             [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be a pull request number"; exit 1; }
           elif [[ ! "$REVISION" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$ ]] || [[ "$REVISION" == *".."* ]]; then
@@ -98,12 +99,30 @@ jobs:
           selected=0
           for case in $(printf '%s\n' "$CASES" | tr -s ',[:space:]' '\n'); do
             [ -n "$case" ] || continue
-            [[ "$case" =~ ^[A-Za-z0-9][A-Za-z0-9._-]+$ ]] || { echo "::error::invalid case identifier: $case"; exit 1; }
+            # The rejected value is never interpolated into the annotation:
+            # a failing identifier is by definition outside the safe charset
+            # and could carry :: or control characters.
+            [[ "$case" =~ ^[A-Za-z0-9][A-Za-z0-9._-]+$ ]] || { echo "::error::invalid case identifier in the cases input (see the dispatch form)"; exit 1; }
             selected=$((selected + 1))
           done
-          # One of quick_mode / cases / full_suite is required: a missing
-          # selection must fail here, before any credential step or spend.
-          if [[ "${QUICK_MODE:-false}" != "true" ]] && [[ "$selected" -eq 0 ]] && [[ "$FULL_SUITE" != "true" ]]; then
+          # Exactly one selector: a missing selection must fail here, and so
+          # must a conflicting one — silent precedence between quick_mode,
+          # cases, and full_suite would turn a typo into the full paid
+          # dataset. The later steps branch on these same three env values,
+          # which this validation has already constrained to be mutually
+          # consistent; the cases parsing in the three steps is kept
+          # byte-identical (pinned by tests/test_workflows.py).
+          quick="${QUICK_MODE:-false}"
+          if [[ "$quick" == "true" ]] && [[ "$FULL_SUITE" == "true" ]]; then
+            echo "::error::quick_mode and full_suite are mutually exclusive"; exit 1
+          fi
+          if [[ "$quick" == "true" ]] && [[ "$selected" -gt 0 ]]; then
+            echo "::error::quick_mode and cases are mutually exclusive"; exit 1
+          fi
+          if [[ "$FULL_SUITE" == "true" ]] && [[ "$selected" -gt 0 ]]; then
+            echo "::error::full_suite and cases are mutually exclusive"; exit 1
+          fi
+          if [[ "$quick" != "true" ]] && [[ "$selected" -eq 0 ]] && [[ "$FULL_SUITE" != "true" ]]; then
             echo "::error::select quick_mode, full_suite, or at least one case"
             exit 1
           fi
@@ -216,8 +235,12 @@ jobs:
       # Installs fullsend and its rootless Podman and OpenShell runtime,
       # BEFORE the credential export: the install itself needs no cloud
       # access, and this keeps the mutable main-tracked action and binary
-      # away from the authenticated environment for as long as possible
-      # (fleet posture tracks main, as in epic-creator-eval).
+      # away from the authenticated environment for as long as possible.
+      # Tracking main for the action and the runtime is a deliberate,
+      # acknowledged supply-chain risk (issue #3 requests it; the epic
+      # creator fleet does the same) — the action still runs in this
+      # id-token:write job after this reordering, which shrinks but does
+      # not eliminate the exposure.
       - name: Install fullsend
         uses: fullsend-ai/fullsend@main
         with:
