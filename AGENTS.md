@@ -177,7 +177,8 @@ tests/
                    pseudonymization of the posted body).
   test_anonymize.py — Case-ID mapping, redaction of unmapped keys, mapping file.
   test_host_runner.py — Public lane: selection contract, profile overlay,
-                   isolation cap, failure semantics, provenance (dry run).
+                   fullsend-only enforcement, failure semantics, provenance
+                   (dry run), workflow shape (eval.yml/checks.yml).
   test_baseline.py — Baseline artifact location, symlink refusal, staging.
 ```
 
@@ -199,7 +200,10 @@ The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintai
   and blanking the Jira variables. Never `models.*`.
 - **Isolation.** Each case and step is its own `fullsend run`, each in its own
   OpenShell sandbox, so concurrent cases never share `/tmp/strat-assess/review`.
-  A step left on a host-side runner forces `--parallelism 1`.
+  A step whose runner is anything other than `fullsend` would execute on the
+  host, so the merged configuration is refused outright before any spend
+  (`check_fullsend_runners` in `host_runner.py`) — there is no host-side
+  fallback and no serialized host mode.
 - **Prerequisite.** The fullsend runner needs an agent registered in
   strat-creator's `.fullsend/config.yaml` (default name `strat-creator-eval`,
   cf. epic-creator's `epic-creator-eval`). The runner refuses to start without it.
@@ -331,8 +335,10 @@ it always was.
 
 ## Scoring Speed
 
-`score.py` scores cases concurrently, bounded at
-`min(len(case_dirs), os.cpu_count() or 4)` with no override. Step 4 prints the
+Legacy GitLab lane only: `score.py` scores cases concurrently, bounded at
+`min(len(case_dirs), os.cpu_count() or 4)` with no override. The public lane
+(`host_runner.py` via `eval.yml`) forwards `--parallelism` to the judges step,
+so its scoring width is the dispatched value, capped at the case count. Step 4 prints the
 resulting width and how long scoring took, because neither is predictable from
 the config:
 

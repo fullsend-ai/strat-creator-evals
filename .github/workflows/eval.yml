@@ -1,0 +1,298 @@
+name: strat-creator eval (public lane)
+run-name: Evaluate strat-creator (${{ (inputs.full_suite && 'full') || (inputs.quick_mode && 'quick') || 'custom' }})
+
+# Manual dispatch: run the strat-creator eval suite at a chosen revision or PR
+# head against the shipped public dataset (dataset/public-v1), with fullsend as
+# the execution runtime. The suite (config, judges, prompts) comes from the
+# strat-creator commit under test; this workflow provides only the runtime,
+# credentials, and artifact retention. Model roles are never overridden here —
+# the suite config is the single source of truth.
+#
+# The evaluated source runs with evaluation credentials. Dispatch this workflow
+# only for code you trust. Runs are paid; there is no aggregate spend cap.
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: "strat-creator branch, tag, or commit SHA (ignored when a PR number is given)"
+        required: false
+        default: main
+        type: string
+      pr:
+        description: "Optional fullsend-ai/strat-creator pull request number"
+        required: false
+        default: ""
+        type: string
+      quick_mode:
+        description: "Run only the first case of the dataset (smoke test)"
+        required: false
+        default: false
+        type: boolean
+      cases:
+        description: "Comma- or space-separated case directory names (empty = full dataset)"
+        required: false
+        default: ""
+        type: string
+      full_suite:
+        description: "Run every case of the dataset (default when no cases given)"
+        required: false
+        default: true
+        type: boolean
+      parallelism:
+        description: "Concurrent cases for execute.py and judges (positive integer)"
+        required: false
+        default: 12
+        type: number
+      baseline:
+        description: "Optional workflow run id of a previous evaluation to compare against"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    name: Evaluate strat-creator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      # Sandbox-create patience: a loaded gateway can exceed the default 30s
+      # create deadline when many cases start concurrently (epic precedent).
+      OPENSHELL_PROVISION_TIMEOUT: 300s
+    steps:
+      - name: Check out orchestration
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Fails closed before any checkout of evaluated sources, credentials, or
+      # paid execution. Only the effective selector is printed; an ignored
+      # revision is unvalidated and echoing it could forge workflow commands.
+      - name: Validate inputs
+        env:
+          REVISION: ${{ inputs.revision }}
+          PR: ${{ inputs.pr }}
+          CASES: ${{ inputs.cases }}
+          FULL_SUITE: ${{ inputs.full_suite }}
+          PARALLELISM: ${{ inputs.parallelism }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${PR:-}" ]]; then
+            [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be a pull request number"; exit 1; }
+          elif [[ ! "$REVISION" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$ ]] || [[ "$REVISION" == *".."* ]]; then
+            echo "::error::revision must be a branch, tag, or SHA without shell metacharacters"
+            exit 1
+          fi
+          [[ "$PARALLELISM" =~ ^[1-9][0-9]*$ ]] || { echo "::error::parallelism must be a positive integer"; exit 1; }
+          if [[ -n "${BASELINE:-}" && ! "$BASELINE" =~ ^[0-9]+$ ]]; then
+            echo "::error::baseline must be a workflow run id"; exit 1
+          fi
+          selected=0
+          for case in $(printf '%s\n' "$CASES" | tr -s ',[:space:]' '\n'); do
+            [ -n "$case" ] || continue
+            [[ "$case" =~ ^[A-Za-z0-9][A-Za-z0-9._-]+$ ]] || { echo "::error::invalid case identifier: $case"; exit 1; }
+            selected=$((selected + 1))
+          done
+          if [ -n "${PR:-}" ]; then echo "pr=$PR"; else echo "revision=$REVISION"; fi
+          echo "parallelism=$PARALLELISM"
+          echo "case_count=$selected"
+
+      - name: Download baseline run
+        if: ${{ inputs.baseline != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/baseline"
+          mkdir -p "$RUNNER_TEMP/baseline"
+          gh run download "$BASELINE" --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/baseline"
+
+      # Evaluated sources and the pinned harness live outside GITHUB_WORKSPACE
+      # so nothing from this job's trusted files reaches a copy of the code
+      # under test, and vice versa.
+      - name: Check out evaluated sources
+        env:
+          PR: ${{ inputs.pr }}
+          REVISION: ${{ inputs.revision }}
+          STRAT_CREATOR_URL: https://github.com/fullsend-ai/strat-creator.git
+          HARNESS_URL: https://github.com/fullsend-ai/agent-eval-harness.git
+          HARNESS_SHA: 945cf608bfafcf29913a2d5f87d05e79b90f114c # v1.70.0
+        run: |
+          set -euo pipefail
+          STRAT_CREATOR_DIR="$RUNNER_TEMP/strat-creator"
+          HARNESS_DIR="$RUNNER_TEMP/agent-eval-harness"
+
+          git init --quiet "$STRAT_CREATOR_DIR"
+          git -C "$STRAT_CREATOR_DIR" remote add origin "$STRAT_CREATOR_URL"
+          if [[ -n "${PR:-}" ]]; then
+            git -C "$STRAT_CREATOR_DIR" fetch --quiet --depth 1 origin "refs/pull/${PR}/head"
+          else
+            git -C "$STRAT_CREATOR_DIR" fetch --quiet --depth 1 origin "${REVISION:-main}"
+          fi
+          git -C "$STRAT_CREATOR_DIR" checkout --quiet --detach FETCH_HEAD
+
+          git init --quiet "$HARNESS_DIR"
+          git -C "$HARNESS_DIR" remote add origin "$HARNESS_URL"
+          git -C "$HARNESS_DIR" fetch --quiet --depth 1 origin "$HARNESS_SHA"
+          git -C "$HARNESS_DIR" checkout --quiet --detach FETCH_HEAD
+
+      # Host judges authenticate with this workload identity file. It lands in
+      # GITHUB_WORKSPACE, outside both checkouts and every evaluation copy.
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+          project_id: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      # Installs fullsend and its rootless Podman and OpenShell runtime.
+      # __install_only__ skips the action's own run and upload.
+      - name: Install fullsend
+        uses: fullsend-ai/fullsend@main
+        with:
+          agent: __install_only__
+          version: main
+
+      - name: Set up Python
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.11.23'
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Install orchestration dependencies
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+
+      # The harness scripts (workspace/execute/collect/score/report) run under
+      # their own venv with their own dependencies; the runner drives them via
+      # --python and prepends the SHA-verified checkout to their PYTHONPATH so
+      # the executed agent_eval is always the pinned one (epic precedent).
+      - name: Prepare harness environment
+        env:
+          HARNESS_DIR: ${{ runner.temp }}/agent-eval-harness
+          HARNESS_VENV: ${{ runner.temp }}/harness-venv
+        run: |
+          set -euo pipefail
+          uv venv --python 3.12 "$HARNESS_VENV"
+          uv pip install --python "$HARNESS_VENV/bin/python" -e "${HARNESS_DIR}[anthropic]"
+
+      # Resolves and composes the evaluated commit's Fullsend harness without
+      # network fetches, so a config shape the installed Fullsend cannot read
+      # fails here instead of after cases start (epic precedent).
+      - name: Lint Fullsend configuration
+        env:
+          STRAT_CREATOR_DIR: ${{ runner.temp }}/strat-creator
+          ARTIFACTS: ${{ runner.temp }}/eval-artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACTS"
+          stop_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          printf '::stop-commands::%s\n' "$stop_token"
+          trap 'printf "::%s::\n" "$stop_token"' EXIT
+          fullsend lint strat-creator-eval \
+            --fullsend-dir "$STRAT_CREATOR_DIR/.fullsend" \
+            --forge github \
+            --offline 2>&1 | tee "$ARTIFACTS/fullsend-lint.log"
+
+      - name: Run evaluation
+        timeout-minutes: 300
+        env:
+          STRAT_CREATOR_DIR: ${{ runner.temp }}/strat-creator
+          HARNESS_DIR: ${{ runner.temp }}/agent-eval-harness
+          RUNS_DIR: ${{ runner.temp }}/eval-runs
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          QUICK_MODE: ${{ inputs.quick_mode }}
+          CASES: ${{ inputs.cases }}
+          FULL_SUITE: ${{ inputs.full_suite }}
+          PARALLELISM: ${{ inputs.parallelism }}
+          BASELINE: ${{ inputs.baseline }}
+          ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+          CLOUD_ML_REGION: ${{ vars.FULLSEND_GCP_REGION }}
+          FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+          FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+        run: |
+          set -euo pipefail
+          unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN JIRA_SERVER JIRA_USER JIRA_TOKEN
+
+          # Evaluated output can contain workflow commands, so stop the runner
+          # interpreting them with a fresh random token and resume on exit,
+          # including failure. The token stays out of every artifact. 2>&1
+          # merges stderr into the same ordered stdout pipe as the stop-commands
+          # markers, so a forged command on either stream cannot race the marker.
+          stop_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          printf '::stop-commands::%s\n' "$stop_token"
+
+          args=(
+            --strat-creator "$STRAT_CREATOR_DIR"
+            --harness "$HARNESS_DIR"
+            --python "$RUNNER_TEMP/harness-venv/bin/python"
+            --runs-dir "$RUNS_DIR"
+            --run-url "$RUN_URL"
+            --parallelism "$PARALLELISM"
+            --fullsend-version "$(fullsend --version)"
+          )
+          if [[ "${QUICK_MODE:-false}" == "true" ]]; then
+            args+=(--quick-mode)
+          elif [[ "${FULL_SUITE:-false}" != "true" && -n "${CASES:-}" ]]; then
+            case_list=()
+            while IFS= read -r case; do
+              [ -n "$case" ] || continue
+              case_list+=("$case")
+            done < <(printf '%s\n' "$CASES" | tr -s ',[:space:]' '\n')
+            args+=(--cases "${case_list[@]}")
+          fi
+          if [[ -n "${BASELINE:-}" ]]; then
+            args+=(--baseline-run "$RUNNER_TEMP/baseline")
+          fi
+
+          status=0
+          .venv/bin/python -m strat_creator_eval.host_runner "${args[@]}" 2>&1 || status=$?
+
+          # A fresh line keeps an unterminated child line from swallowing the
+          # restore marker; the runner's exit status is returned unchanged.
+          printf '\n::%s::\n' "$stop_token"
+          exit "$status"
+
+      # Only the runs directory is uploaded: never the workspace, the evaluated
+      # checkouts, or the host credentials file. The runner's provenance.txt and
+      # probe stderr log land inside the runs tree.
+      - name: Reject unsafe entries in evaluation artifacts
+        id: symlink_check
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -e "$RUNNER_TEMP/eval-runs" ]; then
+            exit 0
+          fi
+          if [ -L "$RUNNER_TEMP/eval-runs" ]; then
+            echo "ERROR: eval-runs is a symlink; refusing to upload" >&2
+            exit 1
+          fi
+          unsafe="$(find "$RUNNER_TEMP/eval-runs" -type l -print)"
+          if [ -n "$unsafe" ]; then
+            echo "ERROR: refusing to upload sandbox output containing symlink entries" >&2
+            exit 1
+          fi
+
+      - name: Upload evaluation results
+        if: ${{ always() && steps.symlink_check.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: strat-creator-eval-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/eval-runs/
+          if-no-files-found: warn
+          retention-days: 14
