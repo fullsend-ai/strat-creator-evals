@@ -443,6 +443,81 @@ class TestValidationBeforeSpend:
         )
         assert rc == hr.VALIDATION_EXIT
 
+    def test_validate_only_with_checkouts_runs_the_full_preflight(
+        self,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """Full preflight: the probe runs, no pipeline step runs, no run
+        directory is created, and the exit is 0 only after every check."""
+        runs = tmp_path / "runs"
+        fake = FakeHarness(harness)
+        argv = _argv(dataset, strat_creator, harness, runs, "--validate-only")
+        rc = hr.main(argv, run_cmd=fake)
+        assert rc == 0
+        assert len(probe["calls"]) == 1  # the config probe ran
+        assert fake.calls == []  # no pipeline step ran
+        # No run directory was created: validate-only leaves no state behind.
+        assert not any(runs.rglob("*")) or all(
+            p.name.endswith(".config-probe-stderr.txt") for p in runs.rglob("*") if p.is_file()
+        )
+
+    def test_validate_only_fails_at_the_last_preflight_check(
+        self,
+        dataset: Path,
+        strat_creator: Path,
+        harness: Path,
+        heads: None,
+        probe: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """An unregistered fullsend agent must fail at validate time — proving
+        the exit comes after check_fullsend_agents, not just after the
+        checkout checks."""
+        probe["fullsend"] = (hr.FullsendTarget("not-there", ".fullsend"),)
+        runs = tmp_path / "runs"
+        fake = FakeHarness(harness)
+        argv = _argv(dataset, strat_creator, harness, runs, "--validate-only")
+        rc = hr.main(argv, run_cmd=fake)
+        assert rc == hr.VALIDATION_EXIT
+        assert fake.calls == []
+
+    def test_validate_only_rejects_a_partial_checkout(
+        self, dataset: Path, strat_creator: Path, harness: Path, tmp_path: Path
+    ) -> None:
+        """Exactly one checkout given is a broken invocation, not a quiet
+        downgrade to selection-only validation."""
+        runs = tmp_path / "runs"
+        fake = FakeHarness(harness)
+        # Give strat-creator but omit --harness: a broken invocation that
+        # must fail closed, not quietly downgrade to selection-only.
+        argv = [
+            "--dataset",
+            str(dataset),
+            "--strat-creator",
+            str(strat_creator),
+            "--python",
+            sys.executable,
+            "--runs-dir",
+            str(runs),
+            "--validate-only",
+        ]
+        rc = hr.main(argv, run_cmd=fake)
+        assert rc == hr.VALIDATION_EXIT
+        assert fake.calls == []
+
+    def test_validate_only_without_checkouts_says_so(
+        self, dataset: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        argv = ["--dataset", str(dataset), "--validate-only"]
+        rc = hr.main(argv, run_cmd=FakeHarness(dataset))
+        assert rc == 0
+        assert "no checkouts given" in capsys.readouterr().out
+
     def test_validate_only_accepts_a_locatable_baseline(
         self, dataset: Path, tmp_path: Path
     ) -> None:

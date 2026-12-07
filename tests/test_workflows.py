@@ -139,12 +139,21 @@ class TestEvalWorkflowShape:
         assert "--validate-only" in texts
 
     def test_runner_invocation_shape(self) -> None:
-        texts = _step_texts(_job(_load(EVAL)))
-        assert "python -m strat_creator_eval.host_runner" in texts
-        # Runs dir is passed explicitly, never the default inside the checkout.
-        assert "--runs-dir" in texts
-        # Fullsend version recorded in provenance.
-        assert "--fullsend-version" in texts
+        job = _job(_load(EVAL))
+        invokers = [
+            s for s in job["steps"] if "strat_creator_eval.host_runner" in str(s.get("run", ""))
+        ]
+        assert invokers, "no step invokes the host runner"
+        for step in invokers:
+            # Runs dir is passed explicitly in EVERY invocation, never the
+            # default inside the PR-controlled checkout (probe-failure
+            # diagnostics must land in the uploaded tree).
+            assert "--runs-dir" in step["run"], step.get("name")
+            assert "--strat-creator" in step["run"], step.get("name")
+            assert "--harness" in step["run"], step.get("name")
+        # Fullsend version recorded in provenance (the paid run only).
+        run_step = [s for s in job["steps"] if s.get("name") == "Run evaluation"][0]
+        assert "--fullsend-version" in run_step["run"]
 
     def test_selector_contract_behavior(self) -> None:
         # Execute the actual Validate inputs script under bash across the
@@ -206,6 +215,17 @@ class TestEvalWorkflowShape:
             import os as _os
 
             _os.unlink(path)
+
+    def test_validate_selection_step_is_stop_command_guarded(self) -> None:
+        # locate_run errors print baseline-derived run-directory names, so the
+        # Validate selection step needs the same stop-commands guard as the
+        # evaluation step.
+        job = _job(_load(EVAL))
+        step = [s for s in job["steps"] if s.get("name") == "Validate selection"][0]
+        text = step["run"]
+        assert "::stop-commands::%s" in text
+        assert 'printf "\\n::%s::\\n" "$stop_token"' in text
+        assert "trap" in text and "EXIT" in text
 
 
 class TestChecksWorkflowShape:

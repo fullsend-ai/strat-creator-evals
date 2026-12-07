@@ -190,11 +190,21 @@ tests/
 The GitHub Actions lane runs the harness on the host, not inside one OpenShell
 sandbox: `workspace.py → execute.py → collect.py → score.py judges → report.py`
 from agent-eval-harness **v1.70.0** (`945cf608`, checked against `git rev-parse`).
-The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintainer.
+The workflows live in `.github/workflows/`: `eval.yml` (manual dispatch of the
+public-lane evaluation) and `checks.yml` (lint/test/build CI on push and PR).
 
-- **Selection is validated first** (`--quick-mode` | `--cases` | full,
-  `--parallelism`, `--baseline-run`); `--validate-only` exits there so the
-  workflow fails closed before any credential step.
+- **Two validation stages, both before any credential step.** The workflow's
+  `Validate inputs` step checks selector exclusivity (`--quick-mode` |
+  `--cases` | `full_suite`, exactly one), and the syntax of revision, pr,
+  parallelism, and baseline. The `Validate selection` step then runs
+  `host_runner --validate-only`, which resolves the selection against the
+  dataset, locates the baseline, verifies the checkouts and the harness pin,
+  probes the merged config with the pinned harness, and checks the fullsend
+  agent registration — the full preflight, before Google authentication.
+  Without checkouts, `--validate-only` validates selection and baseline only
+  and says so. Parallelism is enforced by the workflow's input validation and
+  by `effective_parallelism` at run time; a full run requires an explicit
+  `full_suite: true`.
 - **Dataset.** `dataset.path` resolves against the root config's directory
   (`EvalConfig.resolve_path`), so the overlay sets an *absolute* path to
   `--dataset` (default `dataset/public-v1`).
@@ -215,7 +225,15 @@ The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintai
 
 ## Required CI/CD Variables
 
-Set these in GitLab (Settings → CI/CD → Variables):
+GitHub Actions (public lane, `eval.yml`) — repository secrets and variable
+(Settings → Secrets and variables → Actions):
+
+- `FULLSEND_GCP_WIF_PROVIDER` (secret) — the workload identity provider for
+  this repository (registered in the fullsend fleet manifest)
+- `FULLSEND_GCP_PROJECT_ID` (secret) — the GCP project for Vertex access
+- `FULLSEND_GCP_REGION` (variable) — the Vertex region (`global`)
+
+GitLab (legacy lane; Settings → CI/CD → Variables):
 
 - `AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY` — GCP service account key JSON (File variable)
 - `AIPCC_CICD_GCP_PROJECT_ID` — GCP project ID for Vertex AI

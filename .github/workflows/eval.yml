@@ -198,9 +198,10 @@ jobs:
           uv pip install --python "$HARNESS_VENV/bin/python" -e "${HARNESS_DIR}[anthropic]"
 
       # The runner's own pre-credential gate: resolves the selection against
-      # dataset/public-v1, checks the baseline artifact, probes the evaluated
-      # config with the pinned harness, and verifies the fullsend agent
-      # registration — all offline, all before any credential is exported.
+      # dataset/public-v1, locates the baseline artifact, verifies the
+      # checkouts and the harness pin, probes the merged config with the
+      # pinned harness, and checks the fullsend agent registration — the full
+      # preflight, all offline, all before any credential is exported.
       - name: Validate selection
         env:
           STRAT_CREATOR_DIR: ${{ runner.temp }}/strat-creator
@@ -211,10 +212,17 @@ jobs:
           BASELINE: ${{ inputs.baseline }}
         run: |
           set -euo pipefail
+          # Baseline-derived text (run-directory names in locate_run errors)
+          # can reach this step's output, so suspend command processing the
+          # same way the evaluation step does.
+          stop_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          printf '::stop-commands::%s\n' "$stop_token"
+          trap 'printf "\n::%s::\n" "$stop_token"' EXIT
           args=(
             --strat-creator "$STRAT_CREATOR_DIR"
             --harness "$HARNESS_DIR"
             --python "$RUNNER_TEMP/harness-venv/bin/python"
+            --runs-dir "$RUNNER_TEMP/eval-runs"
             --validate-only
           )
           if [[ "${QUICK_MODE:-false}" == "true" ]]; then
