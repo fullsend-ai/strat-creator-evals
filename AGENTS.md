@@ -178,8 +178,11 @@ tests/
   test_anonymize.py — Case-ID mapping, redaction of unmapped keys, mapping file.
   test_host_runner.py — Public lane: selection contract, profile overlay,
                    fullsend-only enforcement, failure semantics, provenance
-                   (dry run), workflow shape (eval.yml/checks.yml).
+                   (dry run).
   test_baseline.py — Baseline artifact location, symlink refusal, staging.
+  test_workflows.py — Workflow shape: dispatch-only triggers, least
+                   privilege, pinned actions, stop-commands guards,
+                   symlink-gated upload, no stored keys, no model override.
 ```
 
 ## Public Lane (`host_runner.py`)

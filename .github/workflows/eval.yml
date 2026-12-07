@@ -35,9 +35,9 @@ on:
         default: ""
         type: string
       full_suite:
-        description: "Run every case of the dataset (default when no cases given)"
+        description: "Run every case of the dataset (required unless quick_mode or cases is set)"
         required: false
-        default: true
+        default: false
         type: boolean
       parallelism:
         description: "Concurrent cases for execute.py and judges (positive integer)"
@@ -101,6 +101,12 @@ jobs:
             [[ "$case" =~ ^[A-Za-z0-9][A-Za-z0-9._-]+$ ]] || { echo "::error::invalid case identifier: $case"; exit 1; }
             selected=$((selected + 1))
           done
+          # One of quick_mode / cases / full_suite is required: a missing
+          # selection must fail here, before any credential step or spend.
+          if [[ "${QUICK_MODE:-false}" != "true" ]] && [[ "$selected" -eq 0 ]] && [[ "$FULL_SUITE" != "true" ]]; then
+            echo "::error::select quick_mode, full_suite, or at least one case"
+            exit 1
+          fi
           if [ -n "${PR:-}" ]; then echo "pr=$PR"; else echo "revision=$REVISION"; fi
           echo "parallelism=$PARALLELISM"
           echo "case_count=$selected"
@@ -146,24 +152,6 @@ jobs:
           git -C "$HARNESS_DIR" fetch --quiet --depth 1 origin "$HARNESS_SHA"
           git -C "$HARNESS_DIR" checkout --quiet --detach FETCH_HEAD
 
-      # Host judges authenticate with this workload identity file. It lands in
-      # GITHUB_WORKSPACE, outside both checkouts and every evaluation copy.
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
-          project_id: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
-          create_credentials_file: true
-          export_environment_variables: true
-
-      # Installs fullsend and its rootless Podman and OpenShell runtime.
-      # __install_only__ skips the action's own run and upload.
-      - name: Install fullsend
-        uses: fullsend-ai/fullsend@main
-        with:
-          agent: __install_only__
-          version: main
-
       - name: Set up Python
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -190,6 +178,62 @@ jobs:
           uv venv --python 3.12 "$HARNESS_VENV"
           uv pip install --python "$HARNESS_VENV/bin/python" -e "${HARNESS_DIR}[anthropic]"
 
+      # The runner's own pre-credential gate: resolves the selection against
+      # dataset/public-v1, checks the baseline artifact, probes the evaluated
+      # config with the pinned harness, and verifies the fullsend agent
+      # registration — all offline, all before any credential is exported.
+      - name: Validate selection
+        env:
+          STRAT_CREATOR_DIR: ${{ runner.temp }}/strat-creator
+          HARNESS_DIR: ${{ runner.temp }}/agent-eval-harness
+          QUICK_MODE: ${{ inputs.quick_mode }}
+          CASES: ${{ inputs.cases }}
+          FULL_SUITE: ${{ inputs.full_suite }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          args=(
+            --strat-creator "$STRAT_CREATOR_DIR"
+            --harness "$HARNESS_DIR"
+            --python "$RUNNER_TEMP/harness-venv/bin/python"
+            --validate-only
+          )
+          if [[ "${QUICK_MODE:-false}" == "true" ]]; then
+            args+=(--quick-mode)
+          elif [[ "${FULL_SUITE:-false}" != "true" && -n "${CASES:-}" ]]; then
+            case_list=()
+            while IFS= read -r case; do
+              [ -n "$case" ] || continue
+              case_list+=("$case")
+            done < <(printf '%s\n' "$CASES" | tr -s ',[:space:]' '\n')
+            args+=(--cases "${case_list[@]}")
+          fi
+          if [[ -n "${BASELINE:-}" ]]; then
+            args+=(--baseline-run "$RUNNER_TEMP/baseline")
+          fi
+          .venv/bin/python -m strat_creator_eval.host_runner "${args[@]}"
+
+      # Installs fullsend and its rootless Podman and OpenShell runtime,
+      # BEFORE the credential export: the install itself needs no cloud
+      # access, and this keeps the mutable main-tracked action and binary
+      # away from the authenticated environment for as long as possible
+      # (fleet posture tracks main, as in epic-creator-eval).
+      - name: Install fullsend
+        uses: fullsend-ai/fullsend@main
+        with:
+          agent: __install_only__
+          version: main
+
+      # Host judges authenticate with this workload identity file. It lands in
+      # GITHUB_WORKSPACE, outside both checkouts and every evaluation copy.
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+          project_id: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+          create_credentials_file: true
+          export_environment_variables: true
+
       # Resolves and composes the evaluated commit's Fullsend harness without
       # network fetches, so a config shape the installed Fullsend cannot read
       # fails here instead of after cases start (epic precedent).
@@ -202,7 +246,7 @@ jobs:
           mkdir -p "$ARTIFACTS"
           stop_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           printf '::stop-commands::%s\n' "$stop_token"
-          trap 'printf "::%s::\n" "$stop_token"' EXIT
+          trap 'printf "\n::%s::\n" "$stop_token"' EXIT
           fullsend lint strat-creator-eval \
             --fullsend-dir "$STRAT_CREATOR_DIR/.fullsend" \
             --forge github \
@@ -235,6 +279,10 @@ jobs:
           # markers, so a forged command on either stream cannot race the marker.
           stop_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           printf '::stop-commands::%s\n' "$stop_token"
+          # Restore on ANY exit path: a set -e failure between the marker and
+          # the explicit restore below must not leave command processing
+          # suspended for the rest of the job.
+          trap 'printf "\n::%s::\n" "$stop_token"' EXIT
 
           args=(
             --strat-creator "$STRAT_CREATOR_DIR"

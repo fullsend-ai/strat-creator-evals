@@ -94,12 +94,29 @@ class TestEvalWorkflowShape:
     def test_harness_pinned_to_the_runner_sha(self) -> None:
         assert HARNESS_SHA in EVAL.read_text(encoding="utf-8")
 
-    def test_input_validation_precedes_credential_steps(self) -> None:
+    def test_selection_validation_precedes_credential_steps(self) -> None:
         job = _job(_load(EVAL))
         names = [s.get("name", "") for s in job["steps"]]
         validate = names.index("Validate inputs")
+        selection = names.index("Validate selection")
+        install = names.index("Install fullsend")
         auth = names.index("Authenticate to Google Cloud")
-        assert validate < auth
+        # Syntax check, the runner's --validate-only gate, and the (mutable,
+        # main-tracked) fullsend install all precede the credential export.
+        assert validate < selection < install < auth
+
+    def test_full_suite_is_not_the_silent_default(self) -> None:
+        # epic's contract: one of quick_mode / cases / full_suite is required;
+        # full_suite must not default to true, or an explicit cases selection
+        # is silently dropped and the full paid dataset runs.
+        inputs = _triggers(_load(EVAL))["workflow_dispatch"]["inputs"]
+        assert inputs["full_suite"]["default"] is False
+        texts = _step_texts(_job(_load(EVAL)))
+        assert "select quick_mode, full_suite, or at least one case" in texts
+
+    def test_validate_only_uses_the_runner_gate(self) -> None:
+        texts = _step_texts(_job(_load(EVAL)))
+        assert "--validate-only" in texts
 
     def test_runner_invocation_shape(self) -> None:
         texts = _step_texts(_job(_load(EVAL)))
