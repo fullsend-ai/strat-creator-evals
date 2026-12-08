@@ -227,23 +227,6 @@ class TestEvalWorkflowShape:
         assert 'printf "\\n::%s::\\n" "$stop_token"' in text
         assert "trap" in text and "EXIT" in text
 
-
-class TestChecksWorkflowShape:
-    def test_push_and_pr_only(self) -> None:
-        triggers = _triggers(_load(CHECKS))
-        assert set(triggers) == {"push", "pull_request"}
-        assert triggers["push"] == {"branches": ["main"]}
-        assert triggers["pull_request"] == {"branches": ["main"]}
-
-    def test_read_only(self) -> None:
-        assert _load(CHECKS)["permissions"] == {"contents": "read"}
-
-    def test_runs_the_suite(self) -> None:
-        texts = _step_texts(_job(_load(CHECKS), "python-checks"))
-        assert "uv sync --locked" in texts
-        assert "make lint" in texts
-        assert "make test" in texts
-
     def test_selector_env_reaches_every_step(self) -> None:
         # An env-block regression in a later step would let a quick dispatch
         # silently fall through to the full paid dataset (the runner defaults
@@ -272,3 +255,20 @@ class TestChecksWorkflowShape:
             assert marker in text, f"{name} lost the canonical cases parser"
             snippets.add(marker)
         assert len(snippets) == 1
+
+
+class TestChecksWorkflowShape:
+    def test_push_and_pr_only(self) -> None:
+        triggers = _triggers(_load(CHECKS))
+        assert set(triggers) == {"push", "pull_request"}
+        assert triggers["push"] == {"branches": ["main"]}
+        assert triggers["pull_request"] == {"branches": ["main"]}
+
+    def test_read_only(self) -> None:
+        assert _load(CHECKS)["permissions"] == {"contents": "read"}
+
+    def test_runs_the_suite(self) -> None:
+        texts = _step_texts(_job(_load(CHECKS), "python-checks"))
+        assert "uv sync --locked" in texts
+        assert "make lint" in texts
+        assert "make test" in texts
