@@ -18,8 +18,11 @@ What it adds around them:
 - **Selection contract, validated before any credential step or spend.**
   ``--quick-mode`` (the first case of the dataset) | ``--cases <ids…>`` | the full
   dataset; ``--parallelism`` a positive integer; ``--baseline-run`` a downloaded
-  previous run. ``--validate-only`` stops right after this, so the workflow can
-  fail closed on bad input before it authenticates to anything.
+  previous run. ``--validate-only`` stops before any run directory, baseline
+  staging, or spend; with both checkouts it first runs the full offline
+  preflight (checkout checks, harness pin, config probe, fullsend-only
+  runners, and agent registration), so the workflow can fail closed on bad
+  input before it authenticates to anything.
 - **Dataset override.** ``dataset.path`` resolves against the directory of the
   *root* config of an ``extends:`` chain (``EvalConfig.resolve_path``), so a
   relative path always lands inside the strat-creator checkout. An absolute path
@@ -972,7 +975,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--validate-only",
         action="store_true",
-        help="validate the selection and exit before any credential or harness step",
+        help="validate and exit before creating a run directory or running any pipeline step "
+        "(with both checkouts: full offline preflight, including the config probe)",
     )
     return parser
 
@@ -1002,8 +1006,24 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
     )
     for case in selection.cases:
         print(f"  {case}", flush=True)
-    if args.validate_only:
-        print("Validation passed (--validate-only: nothing run)", flush=True)
+    if args.validate_only and (args.strat_creator is None) != (args.harness is None):
+        # Exactly one checkout given is never intentional: quietly downgrading
+        # to selection-only would turn the workflow's gate back into a partial
+        # one whose failures surface only after authentication.
+        missing = "--harness" if args.strat_creator is not None else "--strat-creator"
+        raise HostRunnerError(
+            f"--validate-only needs both checkouts or neither ({missing} is missing)"
+        )
+    if args.validate_only and args.strat_creator is None:
+        # Selection and baseline only: without checkouts there is nothing
+        # else to validate. The workflow's gate passes both checkouts, so it
+        # gets the full preflight below instead.
+        print(
+            "Validation passed (--validate-only: nothing run; selection and "
+            "baseline validated, no checkouts given so the config and agent "
+            "registration were not probed)",
+            flush=True,
+        )
         return 0
 
     # 2. Checkouts.
@@ -1043,6 +1063,20 @@ def _main(args: argparse.Namespace, env: dict[str, str], run_cmd: CommandRunner)
         check_fullsend_runners(probe.runner_types)
         check_fullsend_agents(strat_creator, probe.fullsend)
         parallelism = effective_parallelism(args.parallelism, len(selection.cases))
+
+        if args.validate_only:
+            # The full pre-credential preflight: dataset selection, baseline
+            # artifact, checkout compatibility, harness pin, merged-config
+            # shape (probed with the pinned harness), fullsend-only runners,
+            # and agent registration. Nothing has been spent and no
+            # credentials are needed for any of it.
+            print(
+                "Validation passed (--validate-only: nothing run; selection, "
+                "baseline, config shape, and fullsend agent registration all "
+                "verified)",
+                flush=True,
+            )
+            return 0
 
         # 4. Run directory and baseline — the last checks before spend.
         eval_runs_dir = runs_root / validate_eval_name(probe.eval_name)
