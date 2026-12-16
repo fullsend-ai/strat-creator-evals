@@ -177,8 +177,12 @@ tests/
                    pseudonymization of the posted body).
   test_anonymize.py — Case-ID mapping, redaction of unmapped keys, mapping file.
   test_host_runner.py — Public lane: selection contract, profile overlay,
-                   isolation cap, failure semantics, provenance (dry run).
+                   fullsend-only enforcement, failure semantics, provenance
+                   (dry run).
   test_baseline.py — Baseline artifact location, symlink refusal, staging.
+  test_workflows.py — Workflow shape: dispatch-only triggers, least
+                   privilege, pinned actions, stop-commands guards,
+                   symlink-gated upload, no stored keys, no model override.
 ```
 
 ## Public Lane (`host_runner.py`)
@@ -186,11 +190,21 @@ tests/
 The GitHub Actions lane runs the harness on the host, not inside one OpenShell
 sandbox: `workspace.py → execute.py → collect.py → score.py judges → report.py`
 from agent-eval-harness **v1.70.0** (`945cf608`, checked against `git rev-parse`).
-The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintainer.
+The workflows live in `.github/workflows/`: `eval.yml` (manual dispatch of the
+public-lane evaluation) and `checks.yml` (lint/test/build CI on push and PR).
 
-- **Selection is validated first** (`--quick-mode` | `--cases` | full,
-  `--parallelism`, `--baseline-run`); `--validate-only` exits there so the
-  workflow fails closed before any credential step.
+- **Two validation stages, both before any credential step.** The workflow's
+  `Validate inputs` step checks selector exclusivity (`--quick-mode` |
+  `--cases` | `full_suite`, exactly one), and the syntax of revision, pr,
+  parallelism, and baseline. The `Validate selection` step then runs
+  `host_runner --validate-only`, which resolves the selection against the
+  dataset, locates the baseline, verifies the checkouts and the harness pin,
+  probes the merged config with the pinned harness, and checks the fullsend
+  agent registration — the full preflight, before Google authentication.
+  Without checkouts, `--validate-only` validates selection and baseline only
+  and says so. Parallelism is enforced by the workflow's input validation and
+  by `effective_parallelism` at run time; a full run requires an explicit
+  `full_suite: true`.
 - **Dataset.** `dataset.path` resolves against the root config's directory
   (`EvalConfig.resolve_path`), so the overlay sets an *absolute* path to
   `--dataset` (default `dataset/public-v1`).
@@ -199,7 +213,10 @@ The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintai
   and blanking the Jira variables. Never `models.*`.
 - **Isolation.** Each case and step is its own `fullsend run`, each in its own
   OpenShell sandbox, so concurrent cases never share `/tmp/strat-assess/review`.
-  A step left on a host-side runner forces `--parallelism 1`.
+  A step whose runner is anything other than `fullsend` would execute on the
+  host, so the merged configuration is refused outright before any spend
+  (`check_fullsend_runners` in `host_runner.py`) — there is no host-side
+  fallback and no serialized host mode.
 - **Prerequisite.** The fullsend runner needs an agent registered in
   strat-creator's `.fullsend/config.yaml` (default name `strat-creator-eval`,
   cf. epic-creator's `epic-creator-eval`). The runner refuses to start without it.
@@ -208,7 +225,15 @@ The workflow itself (`eval.yml`, `checks.yml`) is landed separately by a maintai
 
 ## Required CI/CD Variables
 
-Set these in GitLab (Settings → CI/CD → Variables):
+GitHub Actions (public lane, `eval.yml`) — repository secrets and variable
+(Settings → Secrets and variables → Actions):
+
+- `FULLSEND_GCP_WIF_PROVIDER` (secret) — the workload identity provider for
+  this repository (registered in the fullsend fleet manifest)
+- `FULLSEND_GCP_PROJECT_ID` (secret) — the GCP project for Vertex access
+- `FULLSEND_GCP_REGION` (variable) — the Vertex region (`global`)
+
+GitLab (legacy lane; Settings → CI/CD → Variables):
 
 - `AIPCC_CICD_GCP_SERVICE_ACCOUNT_KEY` — GCP service account key JSON (File variable)
 - `AIPCC_CICD_GCP_PROJECT_ID` — GCP project ID for Vertex AI
@@ -331,8 +356,10 @@ it always was.
 
 ## Scoring Speed
 
-`score.py` scores cases concurrently, bounded at
-`min(len(case_dirs), os.cpu_count() or 4)` with no override. Step 4 prints the
+Legacy GitLab lane only: `score.py` scores cases concurrently, bounded at
+`min(len(case_dirs), os.cpu_count() or 4)` with no override. The public lane
+(`host_runner.py` via `eval.yml`) forwards `--parallelism` to the judges step,
+so its scoring width is the dispatched value, capped at the case count. Step 4 prints the
 resulting width and how long scoring took, because neither is predictable from
 the config:
 

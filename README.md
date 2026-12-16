@@ -27,6 +27,11 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 
 `eval/scripts/stage-assets.sh` (assess-strat rubric + architecture-context) is likewise run host-side. The eval's `before_all` hook then no-ops, so a clone failure surfaces during setup rather than halfway through case 1.
 
+The public lane is dispatched manually through the repository's **Evaluate**
+workflow (`.github/workflows/eval.yml`, Actions tab): it runs the suite at a
+chosen strat-creator revision or PR head against `dataset/public-v1/`, with
+fullsend as the execution runtime, and uploads the run artifacts.
+
 ### Exception: the shipped public dataset
 
 `dataset/public-v1/` in this repository is a **redacted, separately-versioned public copy** of the same 24-case curated anchor set, shipped so the eval can eventually run without internal data access (see `dataset/public-v1/README.md` for the redaction scheme). It is **not** what current runs consume: the built-at-runtime flow above is unchanged, and the public copy is consumed only by the public lane runner (`python -m strat_creator_eval.host_runner`, see `host_runner.py`). The "built, not shipped" statement above refers to the *internal* cases used by current runs.
