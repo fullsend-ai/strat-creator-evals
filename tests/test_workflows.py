@@ -246,15 +246,66 @@ class TestEvalWorkflowShape:
     def test_cases_parsing_is_identical_across_steps(self) -> None:
         # The three steps re-derive the case list from raw inputs; drift
         # between the parsers would decouple validation's count from the
-        # actually-run selection. Pin them byte-identical.
+        # actually-run selection. The two consuming steps must share one
+        # byte-identical parser block, and the validator must split with the
+        # same expression it counts over.
         job = _job(_load(EVAL))
-        snippets = set()
+        texts = {}
         for name in ("Validate inputs", "Validate selection", "Run evaluation"):
-            text = [s for s in job["steps"] if s.get("name") == name][0]["run"]
-            marker = "printf '%s\\n' \"$CASES\" | tr -s ',[:space:]' '\\n'"
+            texts[name] = [s for s in job["steps"] if s.get("name") == name][0]["run"]
+        marker = "printf '%s\\n' \"$CASES\" | tr -s ',[:space:]' '\\n'"
+        for name, text in texts.items():
             assert marker in text, f"{name} lost the canonical cases parser"
-            snippets.add(marker)
-        assert len(snippets) == 1
+
+        def consuming_parser(text: str) -> str:
+            # The full block from list init through the split that feeds it.
+            start = text.index("case_list=()")
+            end = text.index(marker, start) + len(marker)
+            return text[start:end]
+
+        assert consuming_parser(texts["Validate selection"]) == consuming_parser(
+            texts["Run evaluation"]
+        ), "the consuming steps' case parsers diverged"
+        assert f"for case in $({marker}); do" in texts["Validate inputs"], (
+            "the validator no longer counts with the canonical cases parser"
+        )
+
+    def test_openshell_provision_timeout_is_parseable(self) -> None:
+        # The openshell CLI reads OPENSHELL_PROVISION_TIMEOUT as a plain
+        # integer (str::parse().ok(), default 300): a value like "300s" fails
+        # that parse, the error is swallowed, and the launch-burst guard goes
+        # inert. Pin a bare, quoted, all-digits value.
+        value = _job(_load(EVAL))["env"]["OPENSHELL_PROVISION_TIMEOUT"]
+        assert isinstance(value, str), value
+        assert value.isdigit(), value
+
+    def test_parallelism_default_is_the_measured_safe_burst(self) -> None:
+        # Epic-creator-eval, the precedent on the same ubuntu-24.04 image,
+        # measured 15 overloading the runner-local podman during the launch
+        # burst and pinned 10 as safe; 12 came from the GitLab lane's
+        # 12-CPU-runner SHARDS measurement and was never measured here.
+        parallelism = _triggers(_load(EVAL))["workflow_dispatch"]["inputs"]["parallelism"]
+        assert parallelism["default"] == 10
+        assert "launch burst" in parallelism["description"]
+
+    def test_lint_log_rides_the_uploaded_runs_tree(self) -> None:
+        # The lint log must land inside eval-runs, the only directory the
+        # upload step collects (gated on the symlink check); anything written
+        # to a separate artifacts directory is discarded with the runner.
+        job = _job(_load(EVAL))
+        lint = [s for s in job["steps"] if s.get("name") == "Lint Fullsend configuration"][0]
+        assert "eval-runs" in lint["env"]["RUNS_DIR"], lint["env"]
+        assert 'tee "$RUNS_DIR/fullsend-lint.log"' in lint["run"]
+        assert "eval-artifacts" not in lint["run"]
+
+    def test_eval_dispatches_are_serialized(self) -> None:
+        # workflow_dispatch is not deduplicated: without a fixed group an
+        # accidental double-dispatch runs two concurrent paid evaluations.
+        # Never cancel in progress: killing a paid run discards its spend and
+        # its artifacts; queue instead.
+        concurrency = _load(EVAL)["concurrency"]
+        assert concurrency["group"] == "${{ github.workflow }}"
+        assert concurrency["cancel-in-progress"] is False
 
 
 class TestChecksWorkflowShape:
@@ -266,6 +317,12 @@ class TestChecksWorkflowShape:
 
     def test_read_only(self) -> None:
         assert _load(CHECKS)["permissions"] == {"contents": "read"}
+
+    def test_stale_ci_runs_are_cancelled(self) -> None:
+        # Rapid pushes to one PR would stack full CI runs on stale commits.
+        concurrency = _load(CHECKS)["concurrency"]
+        assert concurrency["group"] == "${{ github.workflow }}-${{ github.ref }}"
+        assert concurrency["cancel-in-progress"] is True
 
     def test_runs_the_suite(self) -> None:
         texts = _step_texts(_job(_load(CHECKS), "python-checks"))

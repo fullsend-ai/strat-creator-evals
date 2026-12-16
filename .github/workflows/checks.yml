@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Rapid pushes to one PR would stack full CI runs on stale commits; cancel
+  # the superseded ones.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python-checks:
     runs-on: ubuntu-latest

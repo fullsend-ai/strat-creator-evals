@@ -40,9 +40,9 @@ on:
         default: false
         type: boolean
       parallelism:
-        description: "Concurrent cases for execute.py and judges (positive integer)"
+        description: "Concurrent cases for execute.py and judges (positive integer). The launch burst is the constraint: 15 overloads the runner-local podman past the openshell gateway's 30s per-API-call deadline (9/30 cases failed in epic-creator-eval run 47927605731, same ubuntu-24.04 runner image); 10 cleared the launch burst in run 47954723212. Raise again once openshell 0.1.11+ (API timeout 30s -> 60s) is confirmed in the installed runtime."
         required: false
-        default: 12
+        default: 10
         type: number
       baseline:
         description: "Optional workflow run id of a previous evaluation to compare against"
@@ -52,6 +52,14 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  # workflow_dispatch is not deduplicated: a double-dispatch would start a
+  # second concurrent paid run. A fixed group serializes dispatches; queueing
+  # is preferable to cancelling here, since killing a paid run mid-flight
+  # discards both the spend already made and its artifacts.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   evaluate:
@@ -63,9 +71,14 @@ jobs:
       actions: read
       id-token: write
     env:
-      # Sandbox-create patience: a loaded gateway can exceed the default 30s
-      # create deadline when many cases start concurrently (epic precedent).
-      OPENSHELL_PROVISION_TIMEOUT: 300s
+      # Client-side patience for `openshell sandbox create`, in whole
+      # seconds: how long the CLI waits without provisioning progress before
+      # giving up during the launch burst. The openshell CLI parses a plain
+      # integer — a "300s" value is not one and is silently ignored (epic
+      # precedent hit the same bug). Distinct from the gateway's own ~30s
+      # internal create deadline, which is server-side and cannot be raised
+      # from the client.
+      OPENSHELL_PROVISION_TIMEOUT: "300"
     steps:
       - name: Check out orchestration
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -271,17 +284,20 @@ jobs:
       - name: Lint Fullsend configuration
         env:
           STRAT_CREATOR_DIR: ${{ runner.temp }}/strat-creator
-          ARTIFACTS: ${{ runner.temp }}/eval-artifacts
+          RUNS_DIR: ${{ runner.temp }}/eval-runs
         run: |
           set -euo pipefail
-          mkdir -p "$ARTIFACTS"
+          # The lint log lands in the runs tree, so it rides the
+          # symlink-gated upload like every other record the run keeps; a
+          # separate artifacts directory would never be collected.
+          mkdir -p "$RUNS_DIR"
           stop_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           printf '::stop-commands::%s\n' "$stop_token"
           trap 'printf "\n::%s::\n" "$stop_token"' EXIT
           fullsend lint strat-creator-eval \
             --fullsend-dir "$STRAT_CREATOR_DIR/.fullsend" \
             --forge github \
-            --offline 2>&1 | tee "$ARTIFACTS/fullsend-lint.log"
+            --offline 2>&1 | tee "$RUNS_DIR/fullsend-lint.log"
 
       - name: Run evaluation
         timeout-minutes: 300
@@ -347,8 +363,9 @@ jobs:
           exit "$status"
 
       # Only the runs directory is uploaded: never the workspace, the evaluated
-      # checkouts, or the host credentials file. The runner's provenance.txt and
-      # probe stderr log land inside the runs tree.
+      # checkouts, or the host credentials file. The runner's provenance.txt,
+      # config-probe stderr log, and fullsend lint log land inside the runs
+      # tree.
       - name: Reject unsafe entries in evaluation artifacts
         id: symlink_check
         if: always()
