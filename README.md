@@ -43,7 +43,7 @@ strat-creator keeps one eval config and one dataset per work type. To evaluate I
 | `STRAT_TYPE` | `initiative-strategy` |
 | `STRAT_DATA_SUBDIR` | `initiative-strategy` |
 
-A `STRAT_TYPE` with the default `EVAL_CONFIG` stops the job before the data clone. Every Initiative found in that folder becomes a case; there is no curated list yet. A PR comment for such a run still gets its case identifiers redacted rather than pseudonymized, because the comment step reads `eval/dataset/cases`.
+`STRAT_TYPE` and `EVAL_CONFIG` are set together: a `STRAT_TYPE` with the default `EVAL_CONFIG`, or another `EVAL_CONFIG` with a blank `STRAT_TYPE`, stops the job before the data clone. Every Initiative found in that folder becomes a case; there is no curated list yet. A PR comment for such a run still gets its case identifiers redacted rather than pseudonymized, because the comment step reads `eval/dataset/cases`.
 
 ## Confidentiality
 

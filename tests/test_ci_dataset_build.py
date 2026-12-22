@@ -115,9 +115,13 @@ for i in range(cases):
 """
 
 
-def _run_block(tmp_path: Path, *, strat_type="", eval_config="", cases=2, dataset_path=None):
+def _run_block(
+    tmp_path: Path, *, strat_type="", eval_config="", cases=2, dataset_path=None, dataset_link=None
+):
     eval_dir = tmp_path / "workspace" / "eval"
     (eval_dir / "scripts").mkdir(parents=True)
+    if dataset_link:
+        (eval_dir / "dataset").symlink_to(dataset_link, target_is_directory=True)
     (eval_dir / "scripts" / "build_dataset.py").write_text(_STUB_BUILDER)
     (eval_dir / "strat-refine.yaml").write_text("dataset:\n  path: dataset/cases\n")
     initiative = dataset_path or "dataset/initiative-cases"
@@ -189,6 +193,30 @@ def test_a_type_with_the_default_config_stops_before_the_clone(tmp_path):
     assert "EVAL_CONFIG is still the default" in result.stderr
     assert argv is None
     assert not cloned
+
+
+def test_another_config_with_a_blank_type_stops_before_the_clone(tmp_path):
+    result, argv, cloned = _run_block(tmp_path, eval_config="eval/strat-refine-initiative.yaml")
+    assert result.returncode == 1
+    assert "needs its STRAT_TYPE" in result.stderr
+    assert argv is None
+    assert not cloned
+
+
+def test_a_dataset_path_through_a_symlink_out_of_the_workspace_stops_before_the_clone(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    result, argv, cloned = _run_block(
+        tmp_path,
+        strat_type="initiative-strategy",
+        eval_config="eval/strat-refine-initiative.yaml",
+        dataset_link=outside,
+    )
+    assert result.returncode == 1
+    assert "leaves the workspace" in result.stderr
+    assert argv is None
+    assert not cloned
+    assert not any(outside.iterdir())
 
 
 @pytest.mark.parametrize("dataset_path", ["/tmp/elsewhere", "../../outside", "dataset/../../../x"])
