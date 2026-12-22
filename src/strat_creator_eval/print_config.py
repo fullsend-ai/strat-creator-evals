@@ -47,6 +47,9 @@ _FIELDS: tuple[tuple[str, str, str], ...] = (
     # the reason is in the log above the failure rather than inferred from it.
     ("STRAT_DATA_REPO", "STRAT_DATA_REPO", "<unset>"),
     ("STRAT_DATA_SUBDIR", "STRAT_DATA_SUBDIR", "RHAISTRAT"),
+    # Blank builds the default type's cases. It has to agree with EVAL_CONFIG
+    # and STRAT_DATA_SUBDIR, so the three print next to each other.
+    ("STRAT_TYPE", "STRAT_TYPE", "<default: rfe-strategy>"),
     # Which harness a run used is otherwise unrecoverable from the log: main
     # moves, so two runs of the same pipeline can score on different judge
     # code. These two say whether the run was pinned and to what.

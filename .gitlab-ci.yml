@@ -48,6 +48,16 @@ variables:
   STRAT_DATA_SUBDIR:
     value: "RHAISTRAT"
     description: "Subdirectory of the data repo holding the prod triples"
+  # strat-creator keeps one eval config and one dataset per work type. Blank
+  # builds the default type's cases (RFE strategies, the curated list). For
+  # Initiative strategies set this to initiative-strategy, EVAL_CONFIG to
+  # eval/strat-refine-initiative.yaml and STRAT_DATA_SUBDIR to
+  # initiative-strategy: the three go together.
+  STRAT_TYPE:
+    value: ""
+    description: >-
+      strat-creator work type whose cases to build (build_dataset.py --type).
+      Blank: the default type, RFE strategies
   # The harness is normally cloned unpinned from main so fixes land without a
   # change here. These two exist for the cases where that is wrong: validating
   # an unmerged harness PR, or holding the harness fixed across a comparison
@@ -284,6 +294,41 @@ strat-creator-eval:
         echo "       in strat-creator and must be built from strat-pipeline-data." >&2
         exit 1
       fi
+      # A work type and its config go together. A type with the default
+      # config builds cases the default config never looks at; another
+      # type's config with a blank type gets the default type's cases.
+      # Stop before the clone either way.
+      if [ -n "${STRAT_TYPE}" ] && [ "${EVAL_CONFIG:-eval/strat-refine.yaml}" = "eval/strat-refine.yaml" ]; then
+        echo "ERROR: STRAT_TYPE=${STRAT_TYPE} needs that type's EVAL_CONFIG, but" >&2
+        echo "       EVAL_CONFIG is still the default (eval/strat-refine.yaml)." >&2
+        exit 1
+      fi
+      if [ -z "${STRAT_TYPE}" ] && [ "${EVAL_CONFIG:-eval/strat-refine.yaml}" != "eval/strat-refine.yaml" ]; then
+        echo "ERROR: EVAL_CONFIG=${EVAL_CONFIG} needs its STRAT_TYPE, but STRAT_TYPE" >&2
+        echo "       is blank, so the default type's cases would be built." >&2
+        exit 1
+      fi
+
+      # The cases go where EVAL_CONFIG reads them: its dataset.path, which
+      # resolves against the config's own directory. A config with its own
+      # dataset (eval/strat-refine-initiative.yaml reads
+      # dataset/initiative-cases) then finds its cases, and the default
+      # config still gets eval/dataset/cases.
+      DATASET_OUT="$(python3 -c "
+      import os, sys, yaml
+      config = sys.argv[1]
+      with open(config) as f:
+          parsed = yaml.safe_load(f) or {}
+      path = (parsed.get('dataset') or {}).get('path', 'dataset/cases')
+      # The config comes from the PR branch and build_dataset.py runs with
+      # --force, so keep the output inside the workspace, symlinks included.
+      out = os.path.join(os.path.dirname(config), str(path))
+      workspace = os.path.realpath('workspace')
+      inside = os.path.commonpath([workspace, os.path.realpath(out)]) == workspace
+      if os.path.isabs(out) or '..' in out.split('/') or not inside:
+          sys.exit(f'ERROR: dataset.path {path!r} in {config} leaves the workspace')
+      print(os.path.normpath(out))
+      " "workspace/${EVAL_CONFIG:-eval/strat-refine.yaml}")" || exit 1
 
       clone_data_repo() {
         # $1 = basic-auth username, $2 = token, $3 = destination
@@ -312,12 +357,23 @@ strat-creator-eval:
         rm -rf "${DATA_DIR}"
         exit 1
       fi
-      python3 workspace/eval/scripts/build_dataset.py \
-        --data-repo "${DATA_DIR}/${STRAT_DATA_SUBDIR}" \
-        --out workspace/eval/dataset/cases \
-        --force
+      BUILD_ARGS=(--data-repo "${DATA_DIR}/${STRAT_DATA_SUBDIR}" --out "${DATASET_OUT}" --force)
+      if [ -n "${STRAT_TYPE}" ]; then
+        BUILD_ARGS+=(--type "${STRAT_TYPE}")
+      fi
+      python3 workspace/eval/scripts/build_dataset.py "${BUILD_ARGS[@]}"
       rm -rf "${DATA_DIR}"
-      echo "Dataset cases: $(find workspace/eval/dataset/cases -mindepth 1 -maxdepth 1 -type d | wc -l)"
+      # A missing directory counts as no cases, so the message below explains
+      # the stop instead of pipefail ending the job on find's error.
+      CASE_COUNT="$({ find "${DATASET_OUT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | wc -l)"
+      echo "Dataset cases: ${CASE_COUNT} in ${DATASET_OUT}"
+      # No cases means the type, the config and the data subdirectory do not
+      # belong together. Stop here rather than pay for an eval of nothing.
+      if [ "${CASE_COUNT}" -eq 0 ]; then
+        echo "ERROR: no cases were built. Check that STRAT_TYPE, EVAL_CONFIG and" >&2
+        echo "       STRAT_DATA_SUBDIR name the same work type." >&2
+        exit 1
+      fi
 
     # Stage the read-only assets (assess-strat rubric + architecture-context)
     # here rather than leaving it to the eval's before_all hook. The hook is

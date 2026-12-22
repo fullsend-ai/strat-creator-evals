@@ -25,11 +25,25 @@ Unlike rfe-creator's synthetic dataset, `eval/dataset/cases/` is **git-ignored i
 - runs `eval/scripts/build_dataset.py --data-repo <dir>/<STRAT_DATA_SUBDIR>`
 - deletes the checkout immediately — only the built cases are mounted into the sandbox, and the credential never enters it
 
+The cases are written where `EVAL_CONFIG` reads them (its `dataset.path`, which must stay inside the workspace), and the job stops before the eval if none were built.
+
 `eval/scripts/stage-assets.sh` (assess-strat rubric + architecture-context) is likewise run host-side. The eval's `before_all` hook then no-ops, so a clone failure surfaces during setup rather than halfway through case 1.
 
 ### Exception: the shipped public dataset
 
 `dataset/public-v1/` in this repository is a **redacted, separately-versioned public copy** of the same 24-case curated anchor set, shipped so the eval can eventually run without internal data access (see `dataset/public-v1/README.md` for the redaction scheme). It is **not** what current runs consume: the built-at-runtime flow above is unchanged, and the public copy is consumed only by the public lane runner (`python -m strat_creator_eval.host_runner`, see `host_runner.py`). The "built, not shipped" statement above refers to the *internal* cases used by current runs.
+
+### Initiative strategies
+
+strat-creator keeps one eval config and one dataset per work type. To evaluate Initiative strategies, set three variables together on the Run pipeline form:
+
+| Variable | Value |
+|---|---|
+| `EVAL_CONFIG` | `eval/strat-refine-initiative.yaml` |
+| `STRAT_TYPE` | `initiative-strategy` |
+| `STRAT_DATA_SUBDIR` | `initiative-strategy` |
+
+`STRAT_TYPE` and `EVAL_CONFIG` are set together: a `STRAT_TYPE` with the default `EVAL_CONFIG`, or another `EVAL_CONFIG` with a blank `STRAT_TYPE`, stops the job before the data clone. Every Initiative found in that folder becomes a case; there is no curated list yet. A PR comment for such a run still gets its case identifiers redacted rather than pseudonymized, because the comment step reads `eval/dataset/cases`.
 
 ## Confidentiality
 

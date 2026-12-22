@@ -23,6 +23,11 @@ class TestRenderConfig:
         assert "STRAT_DATA_SUBDIR" in out
         assert "RHAISTRAT" in out
 
+    def test_names_the_work_type_whose_cases_were_built(self):
+        assert "<default: rfe-strategy>" in render_config({})
+        out = render_config({"STRAT_TYPE": "initiative-strategy"})
+        assert "initiative-strategy" in out.split("STRAT_TYPE:")[1].splitlines()[0]
+
     def test_treats_a_blank_form_value_as_unset(self):
         """GitLab sends a declared-but-blank form variable as "", which is the
         same thing to a reader as never having been set."""
